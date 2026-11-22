@@ -302,14 +302,28 @@ function monthlyTotals(year, accountId) {
   return { sums, months: [...months].sort((a, b) => a - b) };
 }
 
+/** Net outflow in cents per category over every transaction (all years, all accounts). */
+function allTimeTotals() {
+  const m = new Map();
+  const add = (cat, cents) => { if (cat) m.set(cat, (m.get(cat) || 0) - cents); };
+  for (const t of txns) {
+    if (t.splits?.length) for (const s of t.splits) add(s.category, s.amountCents);
+    else add(t.category, trackedCents(t));
+  }
+  return m;
+}
+
 const sumArr = (arrs) => arrs.reduce((acc, a) => (a ? acc.map((v, i) => v + a[i]) : acc), Array(12).fill(0));
 const dollars = (cents) => "$" + Math.round(Math.abs(cents) / 100).toLocaleString("en-US");
-/** Whole dollars; money that came in (negative spending) shows green. */
+/** "−$1,234" when negative (formula rows show their sign; everything else shows money in as green). */
+const signedDollars = (cents) => (cents < 0 ? "−" : "") + dollars(cents);
+/** Whole dollars; money that came in (negative spending) shows green. signed: a formula's result, shown with its sign, red below zero. */
 function moneyCell(cents, attrs = {}) {
-  const td = el("td", { class: `num${cents < 0 ? " good" : ""}${attrs.class ? ` ${attrs.class}` : ""}` });
+  const tone = attrs.signed ? (cents < 0 ? " neg" : "") : cents < 0 ? " good" : "";
+  const td = el("td", { class: `num${tone}${attrs.class ? ` ${attrs.class}` : ""}` });
   if (cents) {
-    td.textContent = dollars(cents);
-    td.title = attrs.title || `${cents < 0 ? "net money in " : ""}${fmtMoney(Math.abs(cents))}`;
+    td.textContent = attrs.signed ? signedDollars(cents) : dollars(cents);
+    td.title = attrs.title || (attrs.signed ? fmtMoney(cents) : `${cents < 0 ? "net money in " : ""}${fmtMoney(Math.abs(cents))}`);
   }
   if (attrs.onclick) { td.classList.add("link"); td.onclick = attrs.onclick; }
   return td;
@@ -383,7 +397,10 @@ function renderTable(body) {
     const v = predMonths(c).filter((x) => x != null);
     return s + (v.length ? Math.round(v.reduce((a, b) => a + b, 0) / 12) : 0);
   }, 0);
-  const setTd = (td, cents) => { td.textContent = cents ? dollars(cents) : ""; };
+  const setTd = (td, cents, signed = false) => {
+    td.textContent = !cents ? "" : signed ? signedDollars(cents) : dollars(cents);
+    if (signed) td.classList.toggle("neg", cents < 0);
+  };
 
   // live cells, recomputed after every prediction edit
   const catRows = [];  // { c, monthly, months: [input×12], total }
@@ -406,10 +423,10 @@ function renderTable(body) {
     for (const r of aggRows) {
       // a formula group's terms carry their sign; a regular group is one + term
       const per = r.terms.flatMap(({ sign, cs }) => cs.map((c) => predMonths(c).map((v) => (v || 0) * sign)));
-      r.months.forEach((x, m) => setTd(x, per.reduce((a, v) => a + v[m], 0)));
-      setTd(r.total, per.reduce((a, v) => a + v.reduce((x, y) => x + y, 0), 0));
+      r.months.forEach((x, m) => setTd(x, per.reduce((a, v) => a + v[m], 0), r.signed));
+      setTd(r.total, per.reduce((a, v) => a + v.reduce((x, y) => x + y, 0), 0), r.signed);
       const avg = r.terms.reduce((a, { sign, cs }) => a + sign * predAvg(cs), 0);
-      setTd(r.avg, avg);
+      setTd(r.avg, avg, r.signed);
       r.avg.title = r.avg.textContent ? `Predicted ${fmtMoney(avg)} a month` : "";
       r.tr.classList.toggle("no-pred", !per.some((v) => v.some((x) => x))); // nothing predicted: one line
     }
@@ -459,24 +476,26 @@ function renderTable(body) {
    * offAt(m): month m is archived (grayed). strayAt(m): money sits in an archived category that month (red).
    * aggTerms: [{ sign, cs }]: also show the predicted (signed) sums of these categories, small under the
    *        actual amounts, and the predicted average per month under Avg / mo.
-   * note: { key, name, note } for the note icon. formula: the formula's text (formula groups).
+   * note: { key, name, note } for the note icon. formula: the formula's text (formula groups), whose
+   *        amounts show their sign (−$X in red), predicted ones too.
    */
   const line = (label, arr, { cls = "", category = null, offAt = () => false, strayAt = () => false, archived = null, aggTerms = null, note = null, formula = null, last = 0 } = {}) => {
+    const signed = !!formula;
     const total = arr.reduce((a, b) => a + b, 0);
     const monthTds = cols.map((m) => {
       const stray = !!arr[m] && strayAt(m);
-      const td = moneyCell(arr[m], { ...(category ? { onclick: goto(category, m) } : {}), ...(stray ? { title: `${fmtMoney(Math.abs(arr[m]))} in an archived category: reassign it` } : {}) });
+      const td = moneyCell(arr[m], { signed, ...(category ? { onclick: goto(category, m) } : {}), ...(stray ? { title: `${fmtMoney(Math.abs(arr[m]))} in an archived category: reassign it` } : {}) });
       if (offAt(m)) td.classList.add("off");
       if (stray) td.classList.add("stray");
       return td;
     });
-    const totalTd = moneyCell(total, { class: "total" });
-    const avgTd = moneyCell(avgDiv ? Math.round(total / avgDiv) : 0, { class: "avg" });
-    const agg = aggTerms ? { terms: aggTerms, months: monthTds.map(withPred), total: withPred(totalTd), avg: withPred(avgTd) } : null;
+    const totalTd = moneyCell(total, { class: "total", signed });
+    const avgTd = moneyCell(avgDiv ? Math.round(total / avgDiv) : 0, { class: "avg", signed });
+    const agg = aggTerms ? { terms: aggTerms, signed, months: monthTds.map(withPred), total: withPred(totalTd), avg: withPred(avgTd) } : null;
     if (agg) cls += " has-agg";
     const tr = el("tr", { class: cls }, labelCell(label, category, archived, note, formula), monthTds, totalTd, avgTd,
       showPred ? el("td", { class: "monthly-col" }) : null,
-      moneyCell(last, { class: "last-year", ...(category && last ? { onclick: () => openTransactions({ category, date: `fy:${lastYear}`, account: acct }) } : {}) }));
+      moneyCell(last, { class: "last-year", signed, ...(category && last ? { onclick: () => openTransactions({ category, date: `fy:${lastYear}`, account: acct }) } : {}) }));
     if (agg) aggRows.push({ ...agg, tr });
     return tr;
   };
@@ -522,14 +541,21 @@ function renderTable(body) {
 
   const blocks = [];
   const groupArr = (cs) => sumArr(cs.map((c) => catArr(c.id)));
+  // A formula works on each group's amount as its row shows it, so "Income − Spending" means what it says:
+  // a group that's money in overall (all-time net outflow below zero, e.g. Income) counts as money
+  // received; any other group counts as money spent. A refund month in a spending group still lowers
+  // it, rather than flipping to a positive amount. Predictions are always entered as amounts, so they
+  // need no flip.
+  const allTime = cats.groups.some(isFormula) ? allTimeTotals() : null;
+  const dirOf = (grp) => (grp.categories.reduce((a, c) => a + (allTime.get(c.id) || 0), 0) < 0 ? -1 : 1);
   cats.groups.forEach((g, gi) => {
     const brk = g.sectionBreak && gi > 0 ? " section-start" : "";
     if (isFormula(g)) {
       // a formula group: one row, the signed sum of its groups' rows (actual, predicted and last year)
       // (each term counts the same categories its group's own row does)
-      const terms = formulaTerms(g, cats).map((t) => ({ sign: t.sign, cs: t.group.categories.filter(visible) }));
-      const arr = terms.reduce((acc, t) => acc.map((v, m) => v + t.sign * groupArr(t.cs)[m]), Array(12).fill(0));
-      const last = terms.reduce((a, t) => a + t.sign * lastTotal(t.cs.map((c) => c.id)), 0);
+      const terms = formulaTerms(g, cats).map((t) => ({ sign: t.sign, dir: dirOf(t.group), cs: t.group.categories.filter(visible) }));
+      const arr = terms.reduce((acc, t) => acc.map((v, m) => v + t.sign * t.dir * groupArr(t.cs)[m]), Array(12).fill(0));
+      const last = terms.reduce((a, t) => a + t.sign * t.dir * lastTotal(t.cs.map((c) => c.id)), 0);
       const aggTerms = view.inline || showPred ? terms : null;
       blocks.push(block([paint(line(g.name, arr, { cls: "group-row formula-row", aggTerms, note: { key: `g:${g.id}`, name: g.name, note: g.note }, formula: formulaText(g, cats), last }), g, "group", `g:${g.id}`)], brk));
       return;
@@ -1212,7 +1238,7 @@ function drawCategoryEditor() {
 
   box.append(el("div", { class: "card" },
     el("div", { class: "row", style: "justify-content:space-between" }, el("h2", { style: "margin:0" }, "Edit categories"), el("span", { id: "catDirty", class: "warn" }, dirty() ? "Unsaved changes" : "")),
-    el("div", { class: "muted", style: "margin:4px 0 8px" }, "Drag ☰ to reorder groups and categories, or to move a category into another group. This order is used in the summary and the dropdowns. Renaming keeps existing transactions linked. \"Section break\" leaves a bigger gap before this group on the Summary. \"Archive…\" retires a category from a month you pick and moves it into the ARCHIVE section at the bottom: earlier years still show it in its group, later months are grayed out, and anything still in it then shows red. A formula group (=) is a row that adds and subtracts other groups' totals. Totals are net outflow, as on the Summary: money in counts as negative (green). So what you kept is Income + Spending, not Income − Spending."),
+    el("div", { class: "muted", style: "margin:4px 0 8px" }, "Drag ☰ to reorder groups and categories, or to move a category into another group. This order is used in the summary and the dropdowns. Renaming keeps existing transactions linked. \"Section break\" leaves a bigger gap before this group on the Summary. \"Archive…\" retires a category from a month you pick and moves it into the ARCHIVE section at the bottom: earlier years still show it in its group, later months are grayed out, and anything still in it then shows red. A formula group (=) is a row that adds and subtracts other groups' totals, each as its row shows it (Income as money received, the others as money spent), so Income − Spending is what you kept. Its result shows its sign: −$X in red is a shortfall."),
     el("div", { class: "row", style: "margin-bottom:10px" }, actions()),
     groupsEl,
     el("div", { class: "row", style: "margin-top:10px" }, addGroup, addFormula),

@@ -965,15 +965,25 @@ test("formula groups: a row that adds and subtracts other groups' totals; ordere
   assert.equal(row.querySelector("td.link, td.label a"), null, "nothing to click through to");
   assert.ok(sumCells("Zero").every((v) => !v), "Food − Food is empty");
   const lif = [...sumRow("Lifestyle").children].slice(1), neg = [...sumRow("Minus Lifestyle").children].slice(1);
-  assert.deepEqual(neg.map((td) => td.textContent), lif.map((td) => td.textContent));
-  lif.forEach((td, i) => { if (td.textContent) assert.notEqual(neg[i].classList.contains("good"), td.classList.contains("good"), "sign flipped (green = net money in)"); });
+  // a formula shows its sign: below zero is "−$X" in red, never a plain amount
+  lif.forEach((td, i) => {
+    if (!td.textContent) { assert.equal(neg[i].textContent, ""); return; }
+    const spent = !td.classList.contains("good");
+    assert.equal(neg[i].textContent, (spent ? "−" : "") + td.textContent);
+    assert.equal(neg[i].classList.contains("neg"), spent, "red below zero");
+    assert.equal(neg[i].classList.contains("good"), false, "never green");
+  });
 
-  // predicted sums sit under the actual ones, like a group's
+  // predicted sums sit under the actual ones, like a group's, also with their sign
   $("#sumInline").click();
-  const preds = (label) => [...sumRow(label).querySelectorAll(".agg-pred")].map((p) => p.textContent);
+  const predEls = (label) => [...sumRow(label).querySelectorAll(".agg-pred")];
+  const preds = (label) => predEls(label).map((p) => p.textContent);
   assert.equal(preds("Same as Food").length, 14);
   assert.deepEqual(preds("Same as Food"), preds("Food"));
   assert.ok(preds("Zero").every((v) => !v));
+  assert.ok(preds("Lifestyle").some((v) => v), "(Lifestyle has predictions)");
+  assert.deepEqual(preds("Minus Lifestyle"), preds("Lifestyle").map((v) => (v ? `−${v}` : "")));
+  assert.ok(predEls("Minus Lifestyle").every((p) => p.classList.contains("neg") === !!p.textContent), "predicted shortfall is red");
   $("#sumInline").click();
 
   // a note, like a category's

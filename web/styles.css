@@ -67,7 +67,7 @@ table.summary .total { font-weight: 600; border-left: 1px solid var(--line); }
 table.summary .avg { color: var(--muted); }
 tr.group-row { background: #f6f7fa !important; }
 tr.group-row td { font-weight: 600; border-top: 1px solid #d9dce3; }
-table.summary tr.group-row td.num:not(.stray):not(.good):not(.last-year) { font-weight: 700; color: #141a26; }
+table.summary tr.group-row td.num:not(.stray):not(.good):not(.neg):not(.last-year) { font-weight: 700; color: #141a26; }
 tr.cat-line td.label { padding-left: 4px; }
 tr.uncat-row td { color: var(--muted); font-style: italic; }
 
@@ -304,6 +304,9 @@ table.summary tr.group-row .last-year { font-weight: 600; color: #959aa6; }
 table.summary th.last-year { color: #a3a8b3; }
 
 /* formula groups: a row that adds and subtracts other groups' totals */
+/* a formula's result shows its sign; below zero (a shortfall) it's red, predicted lines too */
+table.summary tr.formula-row td.neg, table.summary tr.formula-row .pred.neg { color: var(--bad); }
+table.summary tr.formula-row td.last-year.neg { color: #d08a82; }
 tr.formula-row .formula-name::before { content: "="; color: var(--muted); font-weight: 400; margin-right: 5px; }
 .formula-badge { font-weight: 700; color: var(--muted); width: 14px; text-align: center; flex: none; }
 .formula-preview { font-size: 12px; max-width: 360px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
