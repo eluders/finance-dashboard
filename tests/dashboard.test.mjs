@@ -908,3 +908,86 @@ test("Last year: the previous financial year's actual total at the far right, gr
   await go("#summary");
   $("#sumYear").value = "2027"; fire($("#sumYear"), "change");
 });
+
+test("formula groups: a row that adds and subtracts other groups' totals; ordered and noted like groups", async () => {
+  await go("#summary");
+  if ($("#sumPred").classList.contains("on")) $("#sumPred").click();
+  if ($("#sumInline").classList.contains("on")) $("#sumInline").click();
+  $("#editCategories").click();
+  const last = () => $$("#summaryBody .formula-group").at(-1);
+  const formulaNamed = (name) => $$("#summaryBody .formula-group").find((g) => g.querySelector(".cat-group-name").value === name);
+  const setVal = (node, v, ev = "change") => { node.value = v; fire(node, ev); };
+  /** Adds a formula group named `name` with terms [[sign, groupId], ...]. */
+  const addFormula = (name, terms) => {
+    button("#summaryBody", "+ Formula group").click();
+    setVal(last().querySelector(".cat-group-name"), name, "input");
+    for (let i = 1; i < terms.length; i++) [...last().querySelectorAll("button")].find((b) => b.textContent === "+ Group term").click();
+    [...last().querySelectorAll(".term-row")].forEach((row, i) => {
+      setVal(row.querySelector("select.term-sign"), String(terms[i][0]));
+      setVal(row.querySelector("select.term-group"), terms[i][1]);
+    });
+  };
+  addFormula("Same as Food", [[1, "food"]]);
+  assert.equal(last().querySelector(".formula-preview").textContent, "= Food");
+  addFormula("Zero", [[1, "food"], [-1, "food"]]);
+  assert.equal(last().querySelector(".formula-preview").textContent, "= Food − Food");
+  addFormula("Minus Lifestyle", [[-1, "lifestyle"]]);
+  assert.equal(last().querySelector(".formula-preview").textContent, "= −Lifestyle");
+  assert.equal(last().querySelectorAll(".cat-row").length, 0, "no categories in a formula group");
+
+  // renaming a group updates the formulas that use it
+  const food = $$("#summaryBody .cat-group:not(.formula-group)").find((g) => g.querySelector(".cat-group-name").value === "Food");
+  setVal(food.querySelector(".cat-group-name"), "Food!", "input");
+  assert.equal(formulaNamed("Same as Food").querySelector(".formula-preview").textContent, "= Food!");
+  assert.equal(formulaNamed("Same as Food").querySelector("select.term-group").selectedOptions[0].textContent, "Food!");
+  setVal(food.querySelector(".cat-group-name"), "Food", "input");
+
+  // deleting a group drops it from formulas
+  button("#summaryBody", "+ Group").click();
+  addFormula("Uses new group", [[1, "food"], [1, "group"]]);
+  const newGroup = $$("#summaryBody .cat-group:not(.formula-group)").find((g) => g.querySelector(".cat-group-name").value === "New group");
+  newGroup.querySelector("button[title='Delete group']").click();
+  assert.equal(formulaNamed("Uses new group").querySelectorAll(".term-row").length, 1);
+  formulaNamed("Uses new group").querySelector("button[title='Delete formula group']").click();
+
+  // drag a formula group to the top, like any group
+  dragTo(formulaNamed("Same as Food").querySelector(":scope > .row .drag-handle"), $("#summaryBody .cat-groups"), -1);
+  assert.equal($("#summaryBody .cat-group .cat-group-name").value, "Same as Food");
+  button("#summaryBody", "Save categories").click();
+
+  // Summary: a group-style row with the signed sums, no links
+  const row = sumRow("Same as Food");
+  assert.ok(row.classList.contains("group-row") && row.classList.contains("formula-row"));
+  assert.equal(row.closest(".sum-block"), $$("#summaryBody .sum-block")[0], "first, as ordered");
+  assert.equal(row.querySelector("td.label").title, "= Food");
+  assert.ok(sumCells("Food").some((v) => v), "(Food has money in it)");
+  assert.deepEqual(sumCells("Same as Food"), sumCells("Food"), "months, Total, Avg / mo and Last year");
+  assert.equal(row.querySelector("td.link, td.label a"), null, "nothing to click through to");
+  assert.ok(sumCells("Zero").every((v) => !v), "Food − Food is empty");
+  const lif = [...sumRow("Lifestyle").children].slice(1), neg = [...sumRow("Minus Lifestyle").children].slice(1);
+  assert.deepEqual(neg.map((td) => td.textContent), lif.map((td) => td.textContent));
+  lif.forEach((td, i) => { if (td.textContent) assert.notEqual(neg[i].classList.contains("good"), td.classList.contains("good"), "sign flipped (green = net money in)"); });
+
+  // predicted sums sit under the actual ones, like a group's
+  $("#sumInline").click();
+  const preds = (label) => [...sumRow(label).querySelectorAll(".agg-pred")].map((p) => p.textContent);
+  assert.equal(preds("Same as Food").length, 14);
+  assert.deepEqual(preds("Same as Food"), preds("Food"));
+  assert.ok(preds("Zero").every((v) => !v));
+  $("#sumInline").click();
+
+  // a note, like a category's
+  const btn = () => sumRow("Same as Food").querySelector("td.label .note-btn");
+  btn().click();
+  window.document.querySelector(".note-pop textarea").value = "groceries + restaurants";
+  [...window.document.querySelectorAll(".note-pop button")].find((b) => b.textContent === "Save").click();
+  assert.ok(btn().classList.contains("has-note"));
+  assert.equal(btn().title, "groceries + restaurants");
+  await settle();
+  assert.deepEqual(outboxNow().categories.doc.groups[0], { id: "formula", name: "Same as Food", formula: [{ sign: 1, group: "food" }], categories: [], note: "groceries + restaurants" });
+
+  // not a place to put transactions
+  await go("#transactions");
+  assert.ok(![...$("#txns select.cell-select").querySelectorAll("optgroup")].some((o) => o.label === "Same as Food"), "no dropdown entry");
+  assert.ok(!$$("#filterCategory .cat-picker-group label.group").some((l) => l.textContent === "Same as Food"), "not in the category filter");
+});

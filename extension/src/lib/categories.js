@@ -1,5 +1,8 @@
 // Category taxonomy: ordered groups, each with ordered categories.
-//   categories.json v2: { version: 2, groups: [{ id, name, color?, sectionBreak?, categories: [{ id, name, archivedFrom?, note? }] }] }
+//   categories.json v2: { version: 2, groups: [{ id, name, color?, sectionBreak?, note?, formula?, categories: [{ id, name, archivedFrom?, note? }] }] }
+// A formula group (`formula: [{ sign: 1 | -1, group: <regular group id> }]`) holds no categories: on the
+// Summary its row is the signed sum of those groups' totals (e.g. Income + Bills − Savings). It sits in
+// the same list as the regular groups, so it's ordered, colored and section-broken the same way.
 // archivedFrom ("YYYY-MM") retires a category from that month on: earlier months still show it, later
 // months show it grayed out, and transactions still in it from then on are flagged for reassigning.
 // Category ids are stable (renames don't touch transactions). v1 (flat list with `group`) is migrated on read.
@@ -11,7 +14,10 @@ export const ARCHIVE = { id: ARCHIVE_ID, name: "Archive", groupId: ARCHIVE_ID, g
 
 export function normalizeCategories(doc) {
   if (doc?.version === 2 && Array.isArray(doc.groups)) {
-    for (const g of doc.groups) delete g.side; // left over from the retired Minimize/Maximize split
+    for (const g of doc.groups) {
+      delete g.side; // left over from the retired Minimize/Maximize split
+      if (!Array.isArray(g.categories)) g.categories = [];
+    }
     return doc;
   }
   const groups = [];
@@ -36,6 +42,19 @@ export function categoryIndex(doc) {
   return m;
 }
 
+export const isFormula = (g) => Array.isArray(g?.formula);
+
+/** The formula's terms with their groups looked up (terms naming a missing group are dropped). */
+export function formulaTerms(g, doc) {
+  const byId = new Map((doc?.groups || []).filter((x) => !isFormula(x)).map((x) => [x.id, x]));
+  return (g?.formula || []).map((t) => ({ sign: t.sign < 0 ? -1 : 1, group: byId.get(t.group) })).filter((t) => t.group);
+}
+
+/** "Income + Bills − Savings" */
+export function formulaText(g, doc) {
+  return formulaTerms(g, doc).map((t, i) => `${t.sign < 0 ? (i ? "− " : "−") : i ? "+ " : ""}${t.group.name}`).join(" ") || "(empty)";
+}
+
 /** Is category `c` archived at `date` ("YYYY-MM-DD" or "YYYY-MM")? */
 export function archivedAt(c, date) {
   return !!(c?.archivedFrom && date && String(date).slice(0, 7) >= c.archivedFrom);
@@ -53,9 +72,20 @@ export function uniqueId(name, taken) {
 export function validateCategories(doc) {
   if (doc?.version !== 2 || !Array.isArray(doc.groups)) throw new Error("Bad categories document.");
   const ids = new Set();
+  const regular = new Set(doc.groups.filter((g) => !isFormula(g)).map((g) => g.id));
   for (const g of doc.groups) {
     if (!g.name?.trim()) throw new Error("Every group needs a name.");
     if (g.color != null && !/^#[0-9a-f]{6}$/i.test(g.color)) throw new Error(`Group "${g.name}" has a bad color "${g.color}".`);
+    if (g.note != null && (typeof g.note !== "string" || g.note.length > 2000)) throw new Error(`The note on "${g.name}" is too long (2000 characters max).`);
+    if (!Array.isArray(g.categories)) throw new Error(`Group "${g.name}" has no category list.`);
+    if (g.formula != null) {
+      if (!isFormula(g)) throw new Error(`Formula group "${g.name}" has a bad formula.`);
+      if (g.categories.length) throw new Error(`Formula group "${g.name}" can't hold categories.`);
+      for (const t of g.formula) {
+        if (t?.sign !== 1 && t?.sign !== -1) throw new Error(`Formula group "${g.name}" has a term that isn't + or −.`);
+        if (!regular.has(t.group)) throw new Error(`Formula group "${g.name}" uses a group that doesn't exist (or is itself a formula).`);
+      }
+    }
     for (const c of g.categories) {
       if (!c.name?.trim()) throw new Error(`A category in "${g.name}" has no name.`);
       if (ids.has(c.id)) throw new Error(`Duplicate category id ${c.id}.`);

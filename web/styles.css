@@ -302,3 +302,12 @@ tr:hover .note-btn { color: #8a909c; }
 table.summary .last-year { color: #a3a8b3; border-left: 1px solid var(--line); font-weight: 400; }
 table.summary tr.group-row .last-year { font-weight: 600; color: #959aa6; }
 table.summary th.last-year { color: #a3a8b3; }
+
+/* formula groups: a row that adds and subtracts other groups' totals */
+tr.formula-row .formula-name::before { content: "="; color: var(--muted); font-weight: 400; margin-right: 5px; }
+.formula-badge { font-weight: 700; color: var(--muted); width: 14px; text-align: center; flex: none; }
+.formula-preview { font-size: 12px; max-width: 360px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.formula-terms .term-row { gap: 6px; }
+.term-sign { width: 48px; font-weight: 700; }
+.term-group { min-width: 180px; }
+.cat-group.colored .formula-terms { border-left: 2px solid var(--gc); padding-left: 6px; margin-left: 22px; }

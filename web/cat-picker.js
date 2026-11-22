@@ -1,7 +1,7 @@
 // Checkbox category picker: groups with tri-state group boxes, All / None, and a per-row "only".
 // `set` holds category ids plus the specials UNCAT ("__uncat") and ARCHIVE_ID; it's mutated in place.
 import { el } from "../extension/src/lib/ui.js";
-import { ARCHIVE_ID } from "../extension/src/lib/categories.js";
+import { ARCHIVE_ID, isFormula } from "../extension/src/lib/categories.js";
 
 export const UNCAT = "__uncat";
 
@@ -52,7 +52,7 @@ export function catPicker({ label, set, cats, uncat = true, archive = true, popo
       Object.assign(el("button", { class: "icon", type: "button" }, "None"), { onclick: () => setAll(pickerIds(cats, opts), false) }),
       archive ? Object.assign(el("button", { class: "icon", type: "button" }, "All but Archive"), { onclick: () => { setAll(pickerIds(cats, opts), true); setAll([ARCHIVE_ID], false); } }) : null),
     el("div", { class: "cat-picker-special" }, uncat ? item(UNCAT, "Uncategorized") : null, archive ? item(ARCHIVE_ID, "Archive") : null),
-    el("div", { class: "cat-picker-groups" }, cats.groups.map((g) => {
+    el("div", { class: "cat-picker-groups" }, cats.groups.filter((g) => !isFormula(g)).map((g) => {
       const ids = g.categories.map((c) => c.id);
       const gcb = el("input", { type: "checkbox" });
       gcb.onchange = () => setAll(ids, gcb.checked);
