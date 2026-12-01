@@ -314,3 +314,17 @@ tr.formula-row .formula-name::before { content: "="; color: var(--muted); font-w
 .term-sign { width: 48px; font-weight: 700; }
 .term-group { min-width: 180px; }
 .cat-group.colored .formula-terms { border-left: 2px solid var(--gc); padding-left: 6px; margin-left: 22px; }
+
+/* Transaction category search popup (cat-dropdown.js) */
+.cat-pop { position: absolute; z-index: 60; background: #fff; border: 1px solid #c4cad6; border-radius: 9px; box-shadow: 0 8px 24px rgba(20, 30, 50, .18); padding: 6px; font-size: 13px; }
+.cat-pop-q { width: 100%; box-sizing: border-box; font: inherit; padding: 5px 8px; border: 1px solid #aab4c8; border-radius: 6px; outline: none; margin-bottom: 4px; }
+.cat-pop-q:focus { border-color: var(--accent); box-shadow: 0 0 0 2px #d6e2ff; }
+.cat-pop-list { max-height: 300px; overflow-y: auto; }
+.cat-pop-group { font-size: 11px; font-weight: 600; color: #8a90a0; text-transform: uppercase; letter-spacing: .03em; padding: 6px 8px 2px; }
+.cat-pop-item { display: flex; justify-content: space-between; gap: 12px; padding: 4px 8px 4px 14px; border-radius: 5px; cursor: pointer; white-space: nowrap; }
+.cat-pop-item.uncat { color: #8a90a0; padding-left: 8px; }
+.cat-pop-item.current { font-weight: 600; }
+.cat-pop-item.hi { background: #d6e2ff; }
+.cat-pop-g { color: #9aa0ad; font-size: 11px; }
+.cat-pop-none { color: #8a90a0; padding: 6px 8px; }
+#txns td.cat-cell.cursor { box-shadow: inset 3px 0 0 var(--accent), inset 0 0 0 2px #8eaaf0; }

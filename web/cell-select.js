@@ -1,6 +1,10 @@
 // Excel-style multi-select on the Category column of the transaction table. No toolbars or
 // prompts: everything happens in place.
-//   click the dropdown   opens it (and selects that cell)
+//   click the dropdown   opens the category search popup (cat-dropdown.js) and selects that cell
+//   ↑ / ↓                move to the cell above/below (Shift extends the selection), like Excel
+//   type a letter        opens the popup with that search; Enter, F2, Space or Alt+↓ opens it empty
+//   in the popup         ↑/↓ choose, Enter picks and moves down a row, Tab picks and stays, Esc closes.
+//                        With several cells selected, the pick goes to all of them (Ctrl+Z undoes).
 //   click the blank strip / drag   selects; drag up or down to select a range
 //   shift-click          extends the range from the last clicked cell
 //   ctrl/cmd-click       adds or removes one cell
@@ -12,12 +16,15 @@
 
 let ctx = null;
 let sel = new Set();  // selected transaction ids
-let anchor = null;    // last clicked id (for shift-click)
+let anchor = null;    // last clicked id (for shift-click / shift+arrow)
+let cursor = null;    // the active cell (moves with the arrow keys)
 let drag = null;      // { start, moved, td, onSelect }
 let clip = null;      // { id, category } of the copied cell
 let undo = null;      // [{ t, before }] of the last bulk change
 
 export const isSelected = (id) => sel.has(id);
+import { openCatDropdown, closeDropdown, isDropdownOpen, optionsOf } from "./cat-dropdown.js";
+
 export const isCopied = (id) => clip?.id === id;
 
 /** ctx: { rows() → displayed transactions in order, isActive() → bool, setCategories([{ t, category }]) } */
@@ -31,8 +38,8 @@ export function initCellSelect(c) {
   document.addEventListener("keydown", onKey);
   // clicking anywhere else clears the selection (the copied cell stays copied, like Excel)
   document.addEventListener("mousedown", (e) => {
-    if (!sel.size || e.target.closest?.("#txns td.cat-cell")) return;
-    sel = new Set(); anchor = null; render();
+    if (!sel.size || e.target.closest?.("#txns td.cat-cell, .cat-pop")) return;
+    sel = new Set(); anchor = cursor = null; render();
   });
 }
 
@@ -46,10 +53,11 @@ function onDown(e) {
   e.preventDefault(); // keep the native dropdown closed for now: this may become a drag
   // a previously clicked dropdown must not keep focus (arrow keys would silently change that row)
   if (document.activeElement?.matches?.("select, input")) document.activeElement.blur();
-  if (e.shiftKey && anchor) { selectRange(anchor, id, e.ctrlKey || e.metaKey); return; }
-  if (e.ctrlKey || e.metaKey) { if (sel.has(id)) sel.delete(id); else sel.add(id); anchor = id; render(); return; }
+  closeDropdown();
+  if (e.shiftKey && anchor) { cursor = id; selectRange(anchor, id, e.ctrlKey || e.metaKey); return; }
+  if (e.ctrlKey || e.metaKey) { if (sel.has(id)) sel.delete(id); else sel.add(id); anchor = cursor = id; render(); return; }
   sel = new Set([id]);
-  anchor = id;
+  anchor = cursor = id;
   drag = { start: id, moved: false, td, onControl: !!e.target.closest("select, button") };
   render();
 }
@@ -59,7 +67,7 @@ function onOver(e) {
   const id = idOf(e.target);
   if (!id) return;
   if (id !== drag.start) drag.moved = true;
-  if (drag.moved) selectRange(drag.start, id);
+  if (drag.moved) { cursor = id; selectRange(drag.start, id); }
 }
 
 function onUp() {
@@ -67,10 +75,8 @@ function onUp() {
   const d = drag;
   drag = null;
   if (d.moved || !d.onControl) return; // a drag, or a click on the blank strip: just select
-  // a plain click on the dropdown: behave like a normal dropdown
-  const s = d.td.querySelector("select");
-  if (s) { s.focus(); try { s.showPicker?.(); } catch (_) { /* the focused select still works by keyboard */ } }
-  // (a split pill is a button: its own click handler still runs)
+  // a plain click on the dropdown: open the search popup (a split pill is a button: its own click handler runs)
+  openPicker(d.start);
 }
 
 function autoscroll(e) {
@@ -97,10 +103,48 @@ function onKey(e) {
   const k = e.key.toLowerCase();
   if (e.key === "Escape") { sel = new Set(); clip = null; render(); return; }
   if (mod && k === "z" && undo) { e.preventDefault(); doUndo(); return; }
-  if (!sel.size) return;
+  if (!sel.size || isDropdownOpen()) return;
+  if (e.key === "ArrowDown" && e.altKey) { e.preventDefault(); openPicker(cursor); return; }
+  if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); move(e.key === "ArrowDown" ? 1 : -1, e.shiftKey); return; }
+  if (e.key === "ArrowLeft" || e.key === "ArrowRight") { e.preventDefault(); return; } // never cycle a dropdown
+  if ((e.key === "Enter" || e.key === " ") && ae?.matches?.("button, select, a, input")) return; // pressing a focused control
+  if (e.key === "Enter" || e.key === "F2" || e.key === " ") { e.preventDefault(); openPicker(cursor); return; }
+  if (e.key.length === 1 && !mod && !e.altKey) { e.preventDefault(); openPicker(cursor, e.key); return; } // start typing = search
   if (mod && k === "c") { e.preventDefault(); copy(); }
   else if (mod && k === "v") { e.preventDefault(); if (clip) assign(clip.category); }
   else if (e.key === "Delete" || (e.key === "Backspace" && sel.size > 1)) { e.preventDefault(); assign(null); }
+}
+
+/** Moves the active cell up/down a row; with Shift, extends the selection from the anchor. */
+function move(d, extend = false) {
+  const order = ctx.rows().map((t) => t.id);
+  const i = order.indexOf(cursor ?? anchor);
+  const next = order[Math.max(0, Math.min(order.length - 1, (i < 0 ? 0 : i + d)))];
+  if (!next) return;
+  cursor = next;
+  if (extend && anchor) selectRange(anchor, next);
+  else { sel = new Set([next]); anchor = next; render(); }
+  cellOf(next)?.scrollIntoView?.({ block: "nearest" });
+}
+
+const cellOf = (id) => [...document.querySelectorAll("#txns tr.tx")].find((tr) => tr.dataset.id === id)?.querySelector("td.cat-cell") || null;
+
+/** Opens the category popup on cell `id`; the pick applies to every selected cell (just this one after a click). */
+function openPicker(id, query = "") {
+  const td = cellOf(id);
+  const s = td?.querySelector("select");
+  if (!s) return; // a split row: its categories are edited in the split editor
+  if (!sel.has(id)) { sel = new Set([id]); anchor = id; }
+  cursor = id;
+  render();
+  openCatDropdown({
+    anchor: td, options: optionsOf(s), value: s.value, query,
+    onPick: (value, how) => {
+      const single = sel.size <= 1;
+      assign(value || null);
+      if (how === "enter" && single) move(1); // like Excel: Enter moves down, ready for the next one
+    },
+  });
 }
 
 const selectedTxns = () => ctx.rows().filter((t) => sel.has(t.id));
@@ -115,7 +159,7 @@ function copy() {
 /** Sets every selected (non-split) transaction to `category` in one batch, remembering old values for Undo. */
 function assign(category) {
   const items = selectedTxns().filter((t) => !t.splits?.length && (t.category || null) !== category);
-  if (!items.length) return;
+  if (!items.length) { render(); return; }
   undo = items.map((t) => ({ t, before: t.category || null }));
   ctx.setCategories(items.map((t) => ({ t, category })));
   render();
@@ -145,9 +189,11 @@ export function render() {
   if (!ctx) return;
   const shown = new Set(ctx.rows().map((t) => t.id));
   for (const id of [...sel]) if (!shown.has(id)) sel.delete(id); // filtered out
+  if (cursor && !sel.has(cursor)) cursor = sel.size ? [...sel].at(-1) : null;
   for (const tr of document.querySelectorAll("#txns tr.tx")) {
     const td = tr.querySelector("td.cat-cell");
     td?.classList.toggle("selected", sel.has(tr.dataset.id));
     td?.classList.toggle("copied", clip?.id === tr.dataset.id);
+    td?.classList.toggle("cursor", sel.size > 1 && cursor === tr.dataset.id);
   }
 }

@@ -47,7 +47,9 @@ Storage for both is a private GitHub data repo. Don't put dashboard features in 
     - `cat-picker.js`: checkbox category picker (group boxes, All/None/All but Archive, per-row "only"), used by the transaction filter and the AI panel. No "All <group>" pseudo-entries: the user wants the bold group rows themselves to be selectable.
     - `cell-select.js`: Excel-style multi-select on the Category column. **No toolbar and no prompts**: the user wants pasting to be instant and in place.
       - Each cell has a blank strip on its left (`cursor: cell`) for clicking and dragging.
-      - A click on the dropdown opens it. Mousedown is held back so it can become a drag; the dropdown opens via `showPicker()` on release.
+      - A click on the dropdown opens the search popup (`cat-dropdown.js`), never the native list. Mousedown is held back so it can become a drag; the popup opens on release. The row's `<select>` (tabIndex -1) is only the visible cell and the source of the options (already filtered for archived categories by the row's date).
+      - Keyboard, like Excel (the user asked): ↑/↓ move the active cell (Shift extends) and never cycle the category; ←/→ do nothing. Typing a letter opens the popup with that search; Enter/F2/Space/Alt+↓ open it empty. In the popup Enter picks and moves down a row, Tab picks and stays, Esc closes. With several cells selected, the pick applies to all of them (Ctrl+Z undoes).
+      - Search ranking is `matchScore` in `cat-dropdown.js`: exact, starts with, every typed word starts a word of the name (any order), substring, initials, group-name words, then letters in order.
       - Drag, shift-click and ctrl-click select cells. Ctrl+C copies a category (the cell gets a dashed outline); Ctrl+V pastes it at once, and the changed cells flash.
       - Delete clears, Ctrl+Z undoes the last paste or delete, Esc clears.
       - Bulk changes go through `setTxCategories` → one `queueEdits` outbox write. AI Apply uses the same path.

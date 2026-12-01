@@ -480,12 +480,16 @@ test("Category column: blank strip + drag select; instant Ctrl+C / Ctrl+V with n
   const key = (k, opts = {}) => document.dispatchEvent(new window.KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true, ...opts }));
   const coffees = () => ["COFFEE ONE", "COFFEE TWO", "COFFEE THREE"].map((d) => rowOf(d).querySelector("select").value);
 
-  // a plain click on the dropdown still opens it (focused) and selects that cell
+  // a plain click on the dropdown opens the search popup (not the native list) and selects that cell
   const down = new window.MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0 });
   cell("NETFLIX").querySelector("select").dispatchEvent(down);
   assert.equal(down.defaultPrevented, true, "native dropdown held back until we know it isn't a drag");
   mouse(document.body, "mouseup");
-  assert.equal(document.activeElement, cell("NETFLIX").querySelector("select"));
+  assert.equal(document.activeElement, $(".cat-pop .cat-pop-q"), "search box focused");
+  assert.equal($(".cat-pop .cat-pop-item.hi").textContent, "Subscriptions", "the current category is highlighted");
+  document.activeElement.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+  assert.equal($(".cat-pop"), null, "Esc closes it");
+  assert.ok(cell("NETFLIX").classList.contains("selected"), "...and keeps the cell selected");
   key("c", { ctrlKey: true });
   assert.ok(cell("NETFLIX").classList.contains("copied"), "copied cell is outlined");
 
@@ -533,6 +537,72 @@ test("Category column: blank strip + drag select; instant Ctrl+C / Ctrl+V with n
   await settle();
   const states = Object.values(outboxNow().tx).map((e) => e.state.category);
   assert.ok(states.filter((c) => c === "subscriptions").length >= 2);
+});
+
+test("Category column keyboard: arrows move like Excel; typing searches anywhere in the name; Enter picks and moves down", async () => {
+  await go("#transactions");
+  const cell = (text) => rowOf(text).querySelector("td.cat-cell");
+  const mouse = (node, type, opts = {}) => node.dispatchEvent(new window.MouseEvent(type, { bubbles: true, cancelable: true, button: 0, ...opts }));
+  const kev = (k, opts = {}) => new window.KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true, ...opts });
+  const key = (k, opts = {}) => document.dispatchEvent(kev(k, opts));
+  const popKey = (k) => $(".cat-pop .cat-pop-q").dispatchEvent(kev(k));
+  const typeIn = (text) => { const q = $(".cat-pop .cat-pop-q"); q.value = text; fire(q, "input"); };
+  const first = () => $(".cat-pop .cat-pop-item.hi span").textContent;
+  const txRows = () => [...$$("#txns tr.tx")];
+  const selRows = () => [...$$("#txns td.cat-cell.selected")].map((td) => td.closest("tr"));
+  const val = (text) => rowOf(text).querySelector("select").value;
+
+  mouse(cell("COFFEE ONE"), "mousedown"); mouse(document.body, "mouseup");
+  const before = val("COFFEE ONE");
+  const i = txRows().indexOf(rowOf("COFFEE ONE"));
+  const down = kev("ArrowDown");
+  document.dispatchEvent(down);
+  assert.ok(down.defaultPrevented);
+  assert.equal(val("COFFEE ONE"), before, "arrow keys never cycle the category");
+  assert.deepEqual(selRows(), [txRows()[i + 1]], "↓ moves to the cell below");
+  key("ArrowUp");
+  assert.deepEqual(selRows(), [rowOf("COFFEE ONE")], "↑ moves back");
+  key("ArrowDown", { shiftKey: true });
+  assert.deepEqual(selRows(), [rowOf("COFFEE ONE"), txRows()[i + 1]], "Shift+↓ extends");
+  key("ArrowUp");
+  assert.deepEqual(selRows(), [rowOf("COFFEE ONE")]);
+
+  // start typing: the search popup opens with that letter; matches anywhere in the name, in any order
+  key("m");
+  assert.equal($(".cat-pop .cat-pop-q").value, "m");
+  typeIn("medical"); assert.equal(first(), "Health & Medical", "a word in the middle of the name");
+  typeIn("health med"); assert.equal(first(), "Health & Medical", "kept typing: still matches");
+  typeIn("med health"); assert.equal(first(), "Health & Medical", "any word order");
+  typeIn("hm"); assert.equal(first(), "Health & Medical", "initials");
+  typeIn("zzzz"); assert.ok($(".cat-pop .cat-pop-none"), "no match: says so");
+  typeIn("groc");
+  popKey("Enter");
+  assert.equal($(".cat-pop"), null);
+  assert.equal(val("COFFEE ONE"), "groceries", "Enter picks");
+  assert.deepEqual(selRows(), [txRows()[i + 1]], "...and moves down, like Excel");
+  key("z", { ctrlKey: true });
+  assert.equal(val("COFFEE ONE"), before, "Ctrl+Z undoes it");
+
+  // several cells selected: the pick goes to all of them
+  mouse(cell("COFFEE ONE"), "mousedown"); mouse(document.body, "mouseup");
+  mouse(cell("COFFEE THREE"), "mousedown", { shiftKey: true });
+  key("e"); typeIn("entertain"); popKey("Enter");
+  assert.deepEqual(["COFFEE ONE", "COFFEE TWO", "COFFEE THREE"].map(val), ["entertainment", "entertainment", "entertainment"]);
+  key("z", { ctrlKey: true });
+  key("Escape");
+});
+
+test("category search ranking", async () => {
+  const { matchScore } = await import("../web/cat-dropdown.js");
+  const rank = (q, names) => names.map((n) => [n, matchScore(q, n)]).filter(([, s]) => s >= 0).sort((a, b) => b[1] - a[1]).map(([n]) => n);
+  const names = ["Groceries", "Restaurants", "Health & Medical", "Home Maintenance", "Gas", "Car Insurance", "Insurance - Home"];
+  assert.deepEqual(rank("gas", names).slice(0, 1), ["Gas"], "exact first");
+  assert.equal(rank("ins", names)[0], "Insurance - Home", "name that starts with it beats a later word");
+  assert.equal(rank("home ins", names)[0], "Insurance - Home", "every word counts, any order");
+  assert.equal(rank("aurant", names)[0], "Restaurants", "inside a word");
+  assert.equal(rank("hlth", names)[0], "Health & Medical", "letters in order");
+  assert.equal(matchScore("xyz", "Groceries"), -1);
+  assert.equal(matchScore("food gro", "Groceries", "Food"), 400 - "groceries".length / 100, "group name helps");
 });
 
 test("predictions inline: a row under each category, Monthly at the far right; lock + one-offs; group sums; toggle", async () => {

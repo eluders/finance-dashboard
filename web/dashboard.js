@@ -809,6 +809,7 @@ function rowFor(t, accts = byId()) {
     catCell.onclick = () => toggle(t);
   } else {
     catCell = catSelect(t.category, "cell-select", t.date);
+    catCell.tabIndex = -1; // opened through cell-select.js (search popup), never cycled by arrow keys
     if (t.categorySource && t.categorySource !== "user" && !catCell.title) catCell.title = `set by ${t.categorySource}`;
     catCell.onchange = () => { markCatSelect(catCell, t.date); commitEdit(t, { category: catCell.value || null }); };
   }
@@ -819,7 +820,7 @@ function rowFor(t, accts = byId()) {
     el("td", { title: t.description }, t.description),
     amountCell(t),
     el("td", { class: "edit" }, note),
-    el("td", { class: `edit cat-cell${isSelected(t.id) ? " selected" : ""}${isCopied(t.id) ? " copied" : ""}`, title: "Drag here to select several · Ctrl+C / Ctrl+V" }, catCell),
+    el("td", { class: `edit cat-cell${isSelected(t.id) ? " selected" : ""}${isCopied(t.id) ? " copied" : ""}`, title: "Click, or select and start typing, to search · ↑↓ move · drag to select several · Ctrl+C / Ctrl+V" }, catCell),
     afterCell(t),
   );
   tr.onclick = (e) => { if (!e.target.closest("input, select, button, label, td.cat-cell")) toggle(t); };
