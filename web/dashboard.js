@@ -61,11 +61,11 @@ initCellSelect({
 
 // ---------- summary view: prediction rows shown or hidden (remembered in this browser) ----------
 const VIEW_KEY = "fd:summaryView";
-// predict: the editable prediction rows (Predictions). inline: predicted amounts, view only, small under
-// the actual ones (Show predicted). With neither, no predicted values are shown at all.
+// Predicted amounts always show, small and gray under the actual ones. predict: the edit mode ("Edit
+// predictions"), with an entry row under each category; off by default, remembered in this browser.
 const view = (() => {
-  try { const v = JSON.parse(localStorage.getItem(VIEW_KEY) || "{}"); return { predict: v.predict !== false, inline: v.inline === true }; }
-  catch (_) { return { predict: true, inline: false }; }
+  try { const v = JSON.parse(localStorage.getItem(VIEW_KEY) || "{}"); return { predict: v.predict === true }; }
+  catch (_) { return { predict: false }; }
 })();
 function setView(patch) {
   const anchor = Object.keys(patch).some((k) => patch[k] !== view[k]) ? summaryAnchor() : null;
@@ -92,10 +92,7 @@ function restoreSummaryAnchor(a) {
   if (!head || !row) return;
   window.scrollBy(0, row.getBoundingClientRect().top - head.getBoundingClientRect().bottom - a.off);
 }
-// Predictions = edit mode; Show predicted = view-only predicted values. Independent and remembered, so
-// leaving the edit mode goes back to whichever view you had.
 $("sumPred").onclick = () => setView({ predict: !view.predict });
-$("sumInline").onclick = () => setView({ inline: !view.inline });
 
 
 // ---------- tabs ----------
@@ -318,7 +315,8 @@ function paint(tr, g, kind, key) {
 
 /** Net outflow in cents per category per month of financial year `year` (index 0 = its first month):
  *  Map(categoryId | UNCAT -> number[12]). Splits count per part. */
-function monthlyTotals(year, accountId) {
+function monthlyTotals(year, accountId, yms = null) {
+  const at = yms ? new Map(yms.map((ym, i) => [ym, i])) : null; // calendar months instead of a financial year
   const sums = new Map();
   const months = new Set();
   const add = (cat, m, cents) => {
@@ -328,8 +326,9 @@ function monthlyTotals(year, accountId) {
     a[m] -= cents; // money out (negative) counts as positive spending
   };
   for (const t of txns) {
-    if (fyLabel(t.date) !== year || (accountId && t.accountId !== accountId)) continue;
-    const m = fyPos(t.date, fyStart());
+    if (accountId && t.accountId !== accountId) continue;
+    if (at ? !at.has(t.date.slice(0, 7)) : fyLabel(t.date) !== year) continue;
+    const m = at ? at.get(t.date.slice(0, 7)) : fyPos(t.date, fyStart());
     months.add(m);
     if (t.splits?.length) for (const s of t.splits) add(s.category, m, s.amountCents);
     else if (trackedCents(t)) add(t.category, m, trackedCents(t));
@@ -383,12 +382,12 @@ function showYearRange() {
 function renderSummary() {
   if (pageId && loaded && !currentPage()) { showTab("summary"); return; } // the page was deleted
   showYearRange();
+  // a custom page is a simple read-only view: no toolbar (filters, year, editing)
+  $("tab-summary").querySelector(".toolbar").hidden = !!pageId && !editingCategories;
   $("sumPred").hidden = editingCategories;
   $("sumPred").classList.toggle("on", view.predict);
   $("sumPred").setAttribute("aria-pressed", String(view.predict));
-  $("sumInline").hidden = editingCategories;
-  $("sumInline").classList.toggle("on", view.inline);
-  $("sumInline").setAttribute("aria-pressed", String(view.inline));
+  $("sumPred").textContent = view.predict ? "Done editing predictions" : "Edit predictions";
   $("sumAccount").hidden = editingCategories;
   $("editCategories").hidden = editingCategories;
   const body = $("summaryBody");
@@ -407,21 +406,31 @@ function renderSummary() {
 // in them); their archived months are grayed out, and money still in them then is red (reassign it).
 const centsText = (c) => (c == null ? "" : c % 100 ? (c / 100).toFixed(2) : String(c / 100));
 const monthText = (ym) => `${MONTHS[+ym.slice(5) - 1]} ${ym.slice(0, 4)}`;
+/** A custom page's months: the two before this one, this one, and the next (calendar months). */
+function recentMonths() {
+  const d = new Date();
+  return [-2, -1, 0, 1].map((k) => { const x = new Date(d.getFullYear(), d.getMonth() + k, 1); return `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, "0")}`; });
+}
+
 function renderTable(body) {
-  const year = $("sumYear").value;
-  const acct = $("sumAccount").value;
-  const showPred = view.predict;
-  const { sums, months } = monthlyTotals(year, acct);
+  // A custom page (#page/<id>) is compact, for a phone: its categories, four months (two back, this one,
+  // next), predicted amounts under the actual ones, and nothing else (no totals, notes or editing).
+  const compact = !!currentPage();
+  const recent = compact ? recentMonths() : null;
+  const year = compact ? fyLabel(`${recent[2]}-01`) : $("sumYear").value;
+  const acct = compact ? "" : $("sumAccount").value;
+  const showPred = view.predict && !compact;
+  const { sums, months } = monthlyTotals(year, acct, recent);
   // the previous financial year's total per category, for the "Last year" column (actual only)
   const lastYear = String(+year - 1);
   const lastSums = monthlyTotals(lastYear, acct).sums;
   const lastTotal = (ids) => ids.reduce((a, id) => a + (lastSums.get(id) || []).reduce((x, y) => x + y, 0), 0);
-  const cols = [...Array(12).keys()]; // every month of the financial year, including ones still ahead
-  const yms = cols.map((m) => fyMonth(year, m, fyStart()));
+  const cols = [...Array(compact ? 4 : 12).keys()]; // every month of the financial year, including ones still ahead
+  const yms = compact ? recent : cols.map((m) => fyMonth(year, m, fyStart()));
   // the average covers the months that have data so far (first to last), not the empty future ones
   const avgDiv = months.length ? months.at(-1) - months[0] + 1 : 0;
   const goto = (category, m) => () => openTransactions({ category, date: m == null ? `fy:${year}` : yms[m], account: acct });
-  const names = fyMonthNames(fyStart());
+  const names = compact ? yms.map((ym) => MONTHS[+ym.slice(5) - 1]) : fyMonthNames(fyStart());
   const catArr = (id) => sums.get(id) || Array(12).fill(0);
   const off = (c, m) => archivedAt(c, yms[m]);
   // shown if in use for at least one month of this year, or if money is still in it
@@ -430,7 +439,9 @@ function renderTable(body) {
   const visible = (c) => onPage(c) && (!c.archivedFrom || c.archivedFrom > yms[0] || catArr(c.id).some((v) => v));
   const entry = (id) => budgetEntry(budget, year, id);
   // predictions for archived months don't count (they're kept, in case the category comes back)
-  const predMonths = (c) => entryMonths(entry(c.id)).map((v, m) => (off(c, m) ? null : v));
+  const predMonths = (c) => (compact
+    ? yms.map((ym, m) => (off(c, m) ? null : entryMonths(budgetEntry(budget, fyLabel(`${ym}-01`), c.id))[fyPos(ym, fyStart())]))
+    : entryMonths(entry(c.id)).map((v, m) => (off(c, m) ? null : v)));
   const predAvg = (cs) => cs.reduce((s, c) => {
     const v = predMonths(c).filter((x) => x != null);
     return s + (v.length ? Math.round(v.reduce((a, b) => a + b, 0) / 12) : 0);
@@ -531,9 +542,9 @@ function renderTable(body) {
     const avgTd = moneyCell(avgDiv ? Math.round(total / avgDiv) : 0, { class: "avg", signed });
     const agg = aggTerms ? { terms: aggTerms, signed, months: monthTds.map(withPred), total: withPred(totalTd), avg: withPred(avgTd) } : null;
     if (agg) cls += " has-agg";
-    const tr = el("tr", { class: cls }, labelCell(label, category, archived, note, formula), monthTds, totalTd, avgTd,
+    const tr = el("tr", { class: cls }, labelCell(label, category, archived, note, formula), monthTds, compact ? null : [totalTd, avgTd,
       showPred ? el("td", { class: "monthly-col" }) : null,
-      moneyCell(last, { class: "last-year", signed, ...(category && last ? { onclick: () => openTransactions({ category, date: `fy:${lastYear}`, account: acct }) } : {}) }));
+      moneyCell(last, { class: "last-year", signed, ...(category && last ? { onclick: () => openTransactions({ category, date: `fy:${lastYear}`, account: acct }) } : {}) })]);
     if (agg) aggRows.push({ ...agg, tr });
     return tr;
   };
@@ -565,17 +576,17 @@ function renderTable(body) {
 
   // identical fixed column widths in every table, so the groups line up under the one header
   const colgroup = () => el("colgroup", {}, el("col", { class: "c-label" }), cols.map(() => el("col")),
-    el("col", { class: "c-total" }), el("col", { class: "c-avg" }), showPred ? el("col", { class: "c-monthly" }) : null, el("col", { class: "c-last" }));
-  const tableCls = `summary${showPred ? " with-pred" : ""}`;
+    compact ? null : [el("col", { class: "c-total" }), el("col", { class: "c-avg" }), showPred ? el("col", { class: "c-monthly" }) : null, el("col", { class: "c-last" })]);
+  const tableCls = `summary${showPred ? " with-pred" : ""}${compact ? " compact" : ""}`;
   const block = (rows, cls = "") => el("div", { class: `card table-card sum-block${cls}` }, el("table", { class: tableCls }, colgroup(), el("tbody", {}, rows)));
 
   const head = el("div", { class: "card table-card sum-head" }, el("table", { class: tableCls }, colgroup(),
     el("thead", {}, el("tr", {}, el("th", { class: "label" }, "Category"),
-      cols.map((m) => el("th", { class: "num", title: yms[m] }, names[m])),
-      el("th", { class: "num total" }, "Total"),
+      cols.map((m) => el("th", { class: `num${compact && m === 2 ? " cur-month" : ""}`, title: monthText(yms[m]) }, names[m])),
+      compact ? null : [el("th", { class: "num total" }, "Total"),
       el("th", { class: "num avg", title: `${avgDiv ? `Average over the ${avgDiv} month${avgDiv === 1 ? "" : "s"} with data so far` : "No transactions yet"}. In orange under it: the predicted average (Monthly, or the year's predicted months / 12).` }, "Avg / mo"),
       showPred ? el("th", { class: "num pred monthly-col", title: "Type an amount here to fill and lock all 12 predicted months. Leave it blank to enter single months (one-offs)." }, "Monthly") : null,
-      el("th", { class: "num last-year", title: `Actual total for ${lastYear}${fyStart() !== 1 ? ` (${fyRangeText(lastYear, fyStart())})` : ""}` }, "Last year")))));
+      el("th", { class: "num last-year", title: `Actual total for ${lastYear}${fyStart() !== 1 ? ` (${fyRangeText(lastYear, fyStart())})` : ""}` }, "Last year")]))));
 
   const blocks = [];
   const groupArr = (cs) => sumArr(cs.map((c) => catArr(c.id)));
@@ -595,17 +606,17 @@ function renderTable(body) {
       const terms = formulaTerms(g, cats).map((t) => ({ sign: t.sign, dir: dirOf(t.group), cs: t.group.categories.filter(visible) }));
       const arr = terms.reduce((acc, t) => acc.map((v, m) => v + t.sign * t.dir * groupArr(t.cs)[m]), Array(12).fill(0));
       const last = terms.reduce((a, t) => a + t.sign * t.dir * lastTotal(t.cs.map((c) => c.id)), 0);
-      const aggTerms = view.inline || showPred ? terms : null;
-      blocks.push(block([paint(line(g.name, arr, { cls: "group-row formula-row", aggTerms, note: { key: `g:${g.id}`, name: g.name, note: g.note }, formula: formulaText(g, cats), last }), g, "group", `g:${g.id}`)], brk));
+      const aggTerms = terms;
+      blocks.push(block([paint(line(g.name, arr, { cls: "group-row formula-row", aggTerms, note: compact ? null : { key: `g:${g.id}`, name: g.name, note: g.note }, formula: formulaText(g, cats), last }), g, "group", `g:${g.id}`)], brk));
       return;
     }
     const cs = g.categories.filter(visible);
     if (!cs.length && (page || g.categories.length)) return; // none on this page, or every category archived before this year
     const allOff = (m) => cs.length > 0 && cs.every((c) => off(c, m));
     const anyStray = (m) => cs.some((c) => off(c, m) && catArr(c.id)[m]);
-    const rows = [paint(line(g.name, sumArr(cs.map((c) => catArr(c.id))), { cls: "group-row", category: `g:${g.id}`, aggTerms: view.inline || showPred ? [{ sign: 1, cs }] : null, offAt: allOff, strayAt: anyStray, last: lastTotal(cs.map((c) => c.id)) }), g, "group", `g:${g.id}`)];
+    const rows = [paint(line(g.name, sumArr(cs.map((c) => catArr(c.id))), { cls: "group-row", category: `g:${g.id}`, aggTerms: [{ sign: 1, cs }], offAt: allOff, strayAt: anyStray, last: lastTotal(cs.map((c) => c.id)) }), g, "group", `g:${g.id}`)];
     for (const c of cs) {
-      rows.push(paint(line(c.name, catArr(c.id), { cls: `cat-line${c.archivedFrom ? " archived-cat" : ""}`, category: c.id, offAt: (m) => off(c, m), strayAt: (m) => off(c, m), archived: c.archivedFrom || null, note: { key: c.id, name: c.name, note: c.note }, aggTerms: view.inline && !showPred ? [{ sign: 1, cs: [c] }] : null, last: lastTotal([c.id]) }), g, "cat", c.id));
+      rows.push(paint(line(c.name, catArr(c.id), { cls: `cat-line${c.archivedFrom ? " archived-cat" : ""}`, category: c.id, offAt: (m) => off(c, m), strayAt: (m) => off(c, m), archived: c.archivedFrom || null, note: compact ? null : { key: c.id, name: c.name, note: c.note }, aggTerms: showPred ? null : [{ sign: 1, cs: [c] }], last: lastTotal([c.id]) }), g, "cat", c.id));
       if (showPred) rows.push(paint(predCatLine(c), g, "cat"));
     }
     blocks.push(block(rows, brk));
@@ -613,7 +624,7 @@ function renderTable(body) {
   if (sums.has(UNCAT) && !page) blocks.push(block([line("Uncategorized", sums.get(UNCAT), { cls: "uncat-row", category: UNCAT, last: lastTotal([UNCAT]) })], " section-start"));
 
   if (page && !blocks.length) blocks.push(el("div", { class: "card muted" }, `Nothing on ${page.name}'s page yet. In Edit categories, tick categories in the "${page.name}" column.`));
-  body.append(el("div", { class: "sum-tables" }, head, blocks));
+  body.append(el("div", { class: `sum-tables${compact ? " compact" : ""}` }, head, blocks));
   pinSummaryHead();
   refresh();
 }

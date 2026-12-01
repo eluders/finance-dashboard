@@ -143,17 +143,17 @@ test("split with a Remaining row: only one remainder, live math, applied locally
 
 test("summary: per-category monthly sums (split parts counted separately), group + subtotal rows", async () => {
   await go("#summary");
-  assert.deepEqual($$("#summaryBody thead th").map((th) => th.textContent), ["Category", "Nov", "Dec", "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Total", "Avg / mo", "Monthly", "Last year"], "all 12 months of the financial year, even ones still ahead");
-  assert.deepEqual(sumCells("Subscriptions"), ["$13", ...Array(11).fill(""), "$13", "$13", "", ""]);
-  assert.deepEqual(sumCells("Groceries"), ["$60", ...Array(11).fill(""), "$60", "$60", "", ""]);
-  assert.deepEqual(sumCells("Health & Medical"), ["$13", ...Array(11).fill(""), "$13", "$13", "", ""]); // the $12.50 split part
+  assert.deepEqual($$("#summaryBody thead th").map((th) => th.textContent), ["Category", "Nov", "Dec", "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Total", "Avg / mo", "Last year"], "all 12 months of the financial year, even ones still ahead; Monthly only while editing predictions");
+  assert.deepEqual(sumCells("Subscriptions"), ["$13", ...Array(11).fill(""), "$13", "$13", ""]);
+  assert.deepEqual(sumCells("Groceries"), ["$60", ...Array(11).fill(""), "$60", "$60", ""]);
+  assert.deepEqual(sumCells("Health & Medical"), ["$13", ...Array(11).fill(""), "$13", "$13", ""]); // the $12.50 split part
   assert.equal(sumRow("Food").classList.contains("group-row"), true);
-  assert.deepEqual(sumCells("Food"), ["$60", ...Array(11).fill(""), "$60", "$60", "", ""]);
+  assert.deepEqual(sumCells("Food"), ["$60", ...Array(11).fill(""), "$60", "$60", ""]);
   assert.equal(sumRow("Subtotal"), undefined, "the group header row is the subtotal");
   assert.equal(sumRow("Food").closest(".sum-block").querySelector("tr"), sumRow("Food"), "each group is its own table, header row first");
   assert.ok($$("#summaryBody .sum-block").length > 3);
-  assert.equal($$("#summaryBody .sum-head thead th").length, 17, "one column header for all the tables");
-  assert.deepEqual(sumCells("Uncategorized"), ["$8", ...Array(11).fill(""), "$8", "$8", "", ""]); // the $7.50 remainder has no category
+  assert.equal($$("#summaryBody .sum-head thead th").length, 16, "one column header for all the tables");
+  assert.deepEqual(sumCells("Uncategorized"), ["$8", ...Array(11).fill(""), "$8", "$8", ""]); // the $7.50 remainder has no category
   assert.equal(sumCells("Travel").join(""), "", "unused categories are listed, blank");
 });
 
@@ -619,7 +619,11 @@ test("predictions inline: a row under each category, Monthly at the far right; l
   const groupName = "Food"; // Groceries' group
 
   // every category has a prediction row right under it; the Monthly box is the last column
-  assert.equal($("#sumPred").classList.contains("on"), true, "predictions shown by default");
+  assert.equal($("#sumPred").classList.contains("on"), false, "not editing by default");
+  assert.equal($("#sumPred").textContent, "Edit predictions");
+  assert.equal($("#sumInline"), null, "no separate Show predicted button");
+  $("#sumPred").click();
+  assert.equal($("#sumPred").classList.contains("on"), true);
   const heads = $$("#summaryBody thead th").map((th) => th.textContent);
   assert.deepEqual(heads.slice(-4), ["Total", "Avg / mo", "Monthly", "Last year"], "no separate Predicted / mo column; Last year at the far right");
   const predRow = (label) => sumRow(label).nextElementSibling;
@@ -652,7 +656,7 @@ test("predictions inline: a row under each category, Monthly at the far right; l
   assert.equal(sumRow(groupName).children[6].querySelector(".agg-pred").textContent, "$1,200", "the group header shows its predicted sum under the actual, per month");
   assert.ok(!predRow(groupName).classList.contains("pred-row"), "no separate group prediction row");
   assert.equal(sumRow(groupName).children[14].querySelector(".agg-pred").textContent, "$120", "group: predicted average under its Avg / mo");
-  assert.ok(predRow("Groceries").children[14].classList.contains("pred") && predRow("Groceries").querySelector(".pred-input"), "predicted values are orange");
+  assert.ok(predRow("Groceries").children[14].classList.contains("pred") && predRow("Groceries").querySelector(".pred-input"), "predicted values are styled as predicted (gray)");
   g[7].value = "abc"; fire(g[7], "change");
   assert.equal(g[7].value, "", "bad input is put back");
   assert.match($("#status").textContent, /isn't an amount/);
@@ -663,10 +667,11 @@ test("predictions inline: a row under each category, Monthly at the far right; l
   months[0].value = "400"; fire(months[0], "change");
   assert.equal(predRow("Travel").children[14].textContent, "$125");
 
-  // stop editing: without Show predicted, no predicted values at all
+  // stop editing: the entry rows go, the predicted amounts stay (small, under the actual ones)
   $("#sumPred").click();
   assert.equal($$("#summaryBody tr.pred-row").length, 0);
-  assert.equal($$("#summaryBody .agg-pred").length, 0, "nothing predicted shows in the regular view");
+  assert.equal(sumRow(groupName).children[6].querySelector(".agg-pred").textContent, "$1,200", "group predicted always shown");
+  assert.equal(sumRow("Groceries").children[6].querySelector(".agg-pred").textContent, "$1,200", "category predicted always shown");
   $("#sumPred").click();
   assert.ok($$("#summaryBody tr.pred-row").length > 0);
 
@@ -933,38 +938,32 @@ test("category notes: the note icon at the left of a category row opens a note; 
   assert.equal(outboxNow().categories.doc.groups.flatMap((g) => g.categories).find((c) => c.id === "groceries").note, undefined);
 });
 
-test("Show predicted: view-only predicted amounts under the actual ones; remembered across the Predictions edit mode", async () => {
+test("predicted amounts always show, small under the actual ones; Edit predictions adds the entry rows (remembered)", async () => {
   await go("#summary");
   if ($("#sumPred").classList.contains("on")) $("#sumPred").click();
-  if ($("#sumInline").classList.contains("on")) $("#sumInline").click();
   const groceries = () => sumRow("Groceries");
   const food = () => sumRow("Food");
-  assert.equal($$("#summaryBody .agg-pred").length, 0, "regular view: no predicted values anywhere");
-
-  $("#sumInline").click();
   const preds = [...groceries().querySelectorAll(".agg-pred")];
   assert.equal(preds.length, 14, "a predicted line in every month cell, under Total and under Avg / mo");
   assert.equal(groceries().children[14].querySelector(".agg-pred").textContent, "$50", "predicted average per month under Avg / mo");
   assert.ok(food().querySelector(".agg-pred"), "group headers too");
-  assert.equal($$("#summaryBody input.pred-input").length, 0, "view only: no entry boxes");
+  assert.equal($$("#summaryBody input.pred-input").length, 0, "no entry boxes until Edit predictions");
 
-  // edit, then stop editing: back to Show predicted
   $("#sumPred").click();
+  assert.equal($("#sumPred").textContent, "Done editing predictions");
   assert.ok($$("#summaryBody input.pred-input").length > 0);
   assert.equal(groceries().querySelector(".agg-pred"), null, "while editing, the entry row shows them");
   assert.ok(food().querySelector(".agg-pred"), "group sums still shown while editing");
+  assert.equal(JSON.parse(localStorage.getItem("fd:summaryView")).predict, true, "remembered");
   $("#sumPred").click();
-  assert.ok($("#sumInline").classList.contains("on"), "Show predicted is still on");
   assert.equal(groceries().querySelectorAll(".agg-pred").length, 14);
-  assert.equal(JSON.parse(localStorage.getItem("fd:summaryView")).inline, true, "remembered");
-  $("#sumInline").click();
-  assert.equal($$("#summaryBody .agg-pred").length, 0);
+  assert.equal(JSON.parse(localStorage.getItem("fd:summaryView")).predict, false);
 });
 
 test("Last year: the previous financial year's actual total at the far right, gray, no predictions", async () => {
   await go("#summary");
   $("#sumYear").value = "2027"; fire($("#sumYear"), "change");
-  const total2027 = sumRow("Groceries").children[13].textContent;
+  const total2027 = sumRow("Groceries").children[13].firstChild.textContent; // (the predicted line is under it)
   const groupTotal2027 = sumRow("Food").children[13].firstChild.textContent;
   assert.ok(total2027);
   assert.equal($("#summaryBody .sum-head thead tr").lastElementChild.textContent, "Last year");
@@ -986,7 +985,6 @@ test("Last year: the previous financial year's actual total at the far right, gr
 test("formula groups: a row that adds and subtracts other groups' totals; ordered and noted like groups", async () => {
   await go("#summary");
   if ($("#sumPred").classList.contains("on")) $("#sumPred").click();
-  if ($("#sumInline").classList.contains("on")) $("#sumInline").click();
   $("#editCategories").click();
   const last = () => $$("#summaryBody .formula-group").at(-1);
   const formulaNamed = (name) => $$("#summaryBody .formula-group").find((g) => g.querySelector(".cat-group-name").value === name);
@@ -1040,16 +1038,16 @@ test("formula groups: a row that adds and subtracts other groups' totals; ordere
   assert.ok(sumCells("Zero").every((v) => !v), "Food − Food is empty");
   const lif = [...sumRow("Lifestyle").children].slice(1), neg = [...sumRow("Minus Lifestyle").children].slice(1);
   // a formula shows its sign: below zero is "−$X" in red, never a plain amount
+  const actual = (td) => (td.firstChild?.nodeType === 3 ? td.firstChild.textContent : ""); // (predicted lines sit under it)
   lif.forEach((td, i) => {
-    if (!td.textContent) { assert.equal(neg[i].textContent, ""); return; }
+    if (!actual(td)) { assert.equal(actual(neg[i]), ""); return; }
     const spent = !td.classList.contains("good");
-    assert.equal(neg[i].textContent, (spent ? "−" : "") + td.textContent);
+    assert.equal(actual(neg[i]), (spent ? "−" : "") + actual(td));
     assert.equal(neg[i].classList.contains("neg"), spent, "red below zero");
     assert.equal(neg[i].classList.contains("good"), false, "never green");
   });
 
   // predicted sums sit under the actual ones, like a group's, also with their sign
-  $("#sumInline").click();
   const predEls = (label) => [...sumRow(label).querySelectorAll(".agg-pred")];
   const preds = (label) => predEls(label).map((p) => p.textContent);
   assert.equal(preds("Same as Food").length, 14);
@@ -1058,7 +1056,6 @@ test("formula groups: a row that adds and subtracts other groups' totals; ordere
   assert.ok(preds("Lifestyle").some((v) => v), "(Lifestyle has predictions)");
   assert.deepEqual(preds("Minus Lifestyle"), preds("Lifestyle").map((v) => (v ? `−${v}` : "")));
   assert.ok(predEls("Minus Lifestyle").every((p) => p.classList.contains("neg") === !!p.textContent), "predicted shortfall is red");
-  $("#sumInline").click();
 
   // a note, like a category's
   const btn = () => sumRow("Same as Food").querySelector("td.label .note-btn");
@@ -1102,6 +1099,14 @@ test("custom pages: a checkbox column per page in Edit categories; each page is 
   assert.ok(!$('.tabs a[data-tab="summary"]').classList.contains("active"), "Summary isn't highlighted on a page");
   assert.equal($("#tab-summary").hidden, false, "a page is the Summary, filtered");
   assert.ok(sumRow("Groceries") && sumRow("Food"), "ticked category and its group");
+  // compact, for a phone: no toolbar, notes, totals or Last year; two months back, this one, next
+  assert.equal($("#tab-summary > .toolbar").hidden, true, "no filters, year, predictions or Edit categories");
+  const d = new Date();
+  const mon = (k) => ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][new Date(d.getFullYear(), d.getMonth() + k, 1).getMonth()];
+  assert.deepEqual($$("#summaryBody .sum-head thead th").map((th) => th.textContent), ["Category", mon(-2), mon(-1), mon(0), mon(1)]);
+  assert.equal(sumRow("Groceries").children.length, 5);
+  assert.equal($$("#summaryBody .note-btn").length, 0, "no notes");
+  assert.equal($$("#summaryBody input").length, 0, "nothing to edit");
   assert.equal(sumRow("Subscriptions"), undefined, "unticked categories are left out");
   assert.equal(sumRow("Uncategorized"), undefined);
   assert.deepEqual(outboxNow().categories.doc.pages, [{ id: "page", name: "Alex", categories: ["groceries"] }], "saved with the categories");
