@@ -20,6 +20,10 @@ const gh = fakeGitHub();
 // GitHub goes to the fake repo; api.anthropic.com to a fake Claude that streams `claude.reply`
 const claude = { reply: "", requests: [] };
 globalThis.fetch = async (url, opts) => {
+  if (String(url).startsWith("https://api.gold-api.com/price/")) {
+    const sym = String(url).split("/").pop();
+    return new Response(JSON.stringify({ symbol: sym, price: sym === "XAG" ? 40 : 60000, updatedAt: "2026-11-30T12:00:00Z" }), { status: 200 });
+  }
   if (!String(url).startsWith("https://api.anthropic.com/")) return gh.fetch(url, opts);
   claude.requests.push(JSON.parse(opts.body));
   const ev = (e) => `event: ${e.type}
@@ -1122,4 +1126,65 @@ test("custom pages: a checkbox column per page in Edit categories; each page is 
   assert.equal(outboxNow().categories.doc.pages, undefined);
   await go("#page/page");
   assert.equal(window.location.hash, "#summary", "a deleted page falls back to the Summary");
+});
+
+test("Net worth: lines from saved balances, manual cash + silver × live price, chart, fetched dates; contributions get their category", async () => {
+  localStorage.setItem("fd:settings", JSON.stringify({ ghOwner: "me", ghRepo: "finance-data", ghBranch: "main", ghToken: "t" })); // an earlier test forgets the token
+  await store.saveSnapshots({ institution: "fidelity", snapshots: [{ account: { name: "ROTH IRA", last4: "3333", type: "ira_roth" }, balanceCents: 1000000, holdings: [{ symbol: "FXAIX", name: "FIDELITY 500 INDEX FUND", valueCents: 800000 }, { symbol: "ZZZZ", name: "Mystery fund", valueCents: 200000 }] }] });
+  await store.commitImport({ accountId: "guideline-401k-acme-401-k", newAccount: { id: "guideline-401k-acme-401-k", institution: "guideline", type: "401k", name: "Acme 401(k)", last4: null, key: "acme-401-k" }, updates: [], removeIds: [], meta: {},
+    add: [{ date: "2026-11-18", amountCents: -60000, description: "Payroll contribution", status: "posted" }] });
+  await store.saveSnapshots({ institution: "guideline", snapshots: [{ account: { name: "Acme 401(k)", last4: null, key: "acme-401-k", type: "401k" }, balanceCents: 500000, holdings: [{ symbol: "VTSAX", name: "VTSAX", valueCents: 500000 }] }] });
+  $("#reload").click();
+  await settle();
+  await go("#networth");
+  assert.ok($('.tabs a[data-tab="networth"]').classList.contains("active"));
+  const lineNames = $$("#networthBody tr.nw-line .nw-line-name").map((i) => i.value);
+  assert.ok(lineNames.includes("Fidelity ROTH IRA") && lineNames.includes("Guideline Acme 401(k)"), lineNames.join(" | "));
+  assert.ok($$("#networthBody tr.nw-acct").some((r) => /Fidelity ROTH IRA …3333/.test(r.textContent) && /\$10,000/.test(r.textContent)), "account rows show balance");
+  assert.ok($("#networthBody .stack-chart svg .sc-band"), "stacked chart drawn");
+
+  const cash = $('#networthBody input[aria-label="Cash amount"]');
+  cash.value = "2,500"; fire(cash, "change");
+  const qty = $('#networthBody input[aria-label="Silver quantity"]');
+  qty.value = "10"; fire(qty, "change");
+  await settle();
+  const doc = outboxNow().networth.doc;
+  assert.equal(doc.manual.cash.at(-1).cents, 250000);
+  assert.equal(doc.qty.XAG.at(-1).qty, 10);
+  assert.equal(doc.prices.XAG.at(-1).usd, 40, "today's live price is kept for history");
+  const silverRow = $$("#networthBody tr.nw-line").find((r) => r.querySelector(".nw-line-name").value === "Silver");
+  assert.match(silverRow.textContent, /\$400/, "10 oz × $40");
+
+  // contributions: pick a category for the 401(k) → its contributions move there
+  const contrib = $$("#networthBody tr.nw-acct").find((r) => /Acme 401\(k\)/.test(r.querySelector(".nw-acct-name")?.textContent))?.querySelector("select.nw-contrib");
+  assert.ok(contrib, "retirement accounts get a contributions category");
+  const catId = [...contrib.options].map((o) => o.value).find(Boolean);
+  contrib.value = catId; fire(contrib, "change");
+  await settle();
+  assert.equal(outboxNow().networth.doc.contrib["guideline-401k-acme-401-k"], catId, JSON.stringify(outboxNow().networth.doc.contrib) + JSON.stringify((await store.listAccounts()).map((a) => a.id)));
+  assert.ok(Object.values(outboxNow().tx).some((e) => e.accountId === "guideline-401k-acme-401-k" && e.state.category === catId), "the contribution moved to it");
+
+  // rename an automatic line: it becomes a saved line
+  const nameIn = $$("#networthBody .nw-line-name").find((i) => i.value === "Fidelity ROTH IRA");
+  nameIn.value = "My Roth"; fire(nameIn, "change");
+  await settle();
+  assert.ok(outboxNow().networth.doc.lines.some((l) => l.name === "My Roth" && l.accounts?.length === 1 && !l.auto));
+});
+
+test("Distribution: classes vs target, unknown funds to classify, calculator places all the new money", async () => {
+  await go("#distribution");
+  const rows = $$("#distributionBody table.alloc tbody tr");
+  assert.ok(rows.some((r) => /US stocks/.test(r.textContent)));
+  assert.ok(rows.some((r) => r.classList.contains("unclassified")), "Mystery fund is unclassified");
+  const sel = $('#distributionBody select[aria-label="Mystery fund class"]');
+  sel.value = "intl_total"; fire(sel, "change");
+  await settle();
+  assert.equal(outboxNow().networth.doc.classes.ZZZZ, "intl_total");
+  assert.ok(!$$("#distributionBody table.alloc tbody tr").some((r) => r.classList.contains("unclassified")));
+  const amt = $('#distributionBody input[aria-label="Amount to invest"]');
+  amt.value = "1000"; fire(amt, "input");
+  const puts = $$("#distributionBody .card:nth-of-type(2) table tbody tr td:nth-child(2)").map((td) => td.textContent).filter((t) => t.startsWith("+"));
+  const sum = puts.reduce((a, t) => a + Number(t.replace(/[^0-9]/g, "")), 0);
+  assert.ok(sum >= 998 && sum <= 1002, `about $1,000 placed: ${puts.join(", ")}`);
+  assert.ok($("#distributionBody table.matrix"), "holdings matrix");
 });

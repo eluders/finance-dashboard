@@ -8,6 +8,11 @@ const FILES = [
   "src/content/common.js",
   "src/content/extractors/generic.js",
   "src/content/extractors/wellsfargo.js",
+  "src/content/extractors/ally.js",
+  "src/content/extractors/fidelity.js",
+  "src/content/extractors/guideline.js",
+  "src/content/extractors/ascensus.js",
+  "src/content/extractors/bofahsa.js",
   "src/content/run-extract.js",
 ];
 const sources = FILES.map((f) => fs.readFileSync(new URL(f, root), "utf8"));

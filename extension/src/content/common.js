@@ -131,4 +131,29 @@
     const m = String(text).match(/(?:\.{3}|…|x|\*{2,}|ending in\s*)(\d{4})\b/i);
     return m ? m[1] : null;
   };
+
+  // ---------- balance pages (net worth) ----------
+  // Extractors for investment / savings sites return `snapshots`: one per account shown on the page,
+  //   { account: { name, last4, key, type }, balanceCents, asOf?, holdings?: [{ symbol, name, valueCents }] }
+  // (key identifies an account when the page shows no account number). Contributions to retirement
+  // accounts come back as ordinary `transactions` (negative: money put away, like other savings).
+
+  /** Text with whitespace collapsed. */
+  FD.clean = (el) => (el?.textContent || "").replace(/\s+/g, " ").trim();
+  /** The last 4 digits in a string ("ROTH IRA 123456789" -> "6789"). */
+  FD.lastDigits = (s) => (String(s || "").replace(/\D/g, "").match(/(\d{4})$/) || [])[1] || null;
+  /** Index of the first header cell of `table` whose text matches re (-1 if none). */
+  FD.colIndex = (table, re) => {
+    const head = table.tHead?.rows[0] || table.querySelector("tr");
+    return head ? [...head.cells].findIndex((c) => re.test(FD.clean(c))) : -1;
+  };
+  /** A stable key from a name: "Acme Corp 401(k)" -> "acme-corp-401-k". */
+  FD.keyOf = (s) => String(s || "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+  /** The element right after the one whose own text matches re, in document order (label → value pairs). */
+  FD.valueAfter = (root, re, valueRe = /\$/) => {
+    const all = [...root.querySelectorAll("*")];
+    const i = all.findIndex((e) => !e.children.length && re.test(FD.clean(e)));
+    if (i < 0) return null;
+    return all.slice(i + 1).find((e) => !e.children.length && valueRe.test(FD.clean(e))) || null;
+  };
 })();

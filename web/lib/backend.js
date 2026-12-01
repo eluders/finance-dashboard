@@ -6,6 +6,7 @@ import { storage } from "../../extension/src/lib/platform.js";
 import { createOutbox, pendingCount } from "./outbox.js";
 import { makeZip } from "./zip.js";
 import { callClaude, DEFAULT_MODEL, MODELS } from "./ai.js";
+import { fetchPrices } from "./prices.js";
 
 /** chrome.alarms-like timer that fires only while the page is open. */
 function pageAlarms(onFire) {
@@ -131,6 +132,9 @@ const handlers = {
   getAllTransactions: () => store.getAllTransactions(),
   getCategories: () => store.getCategories(),
   getBudget: () => store.getBudget(),
+  getNetworth: () => store.getNetworth(),
+  getBalances: () => store.getBalances(),
+  getPrices: () => fetchPrices(),
   queueEdit: ({ op }) => getOutbox().queue(op),
   queueEdits: ({ ops }) => getOutbox().queueMany(ops),
   flushOutbox: () => getOutbox().flush(),

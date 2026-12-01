@@ -13,10 +13,13 @@ import { MODELS } from "./lib/ai.js";
 import { initCellSelect, isSelected, isCopied, render as renderSelection } from "./cell-select.js";
 import { initAi, renderAiPanel, renderLogs, isPanelOpen, openPanel, review, toggleProposal } from "./ai-panel.js";
 import { catPicker, pickerIds, describeSelection, UNCAT } from "./cat-picker.js";
+import { initNetworth, setNetworthData, renderNetworth, renderDistribution, applyContribCategories } from "./networth-page.js";
+import { emptyNetworth } from "../extension/src/lib/networth.js";
 
 const $ = (id) => document.getElementById(id);
 let accounts = [], txns = [], cats = { version: 2, groups: [] }, catIdx = new Map(), catOptionsHtml = "";
 let budget = emptyBudget(); // predicted amounts (budget.json)
+let networth = null, balances = null; // networth.json + balances.json (Net worth / Distribution tabs)
 let loaded = false;
 const expanded = new Set();
 const rowEls = new Map(); // txn id -> <tr>
@@ -39,6 +42,13 @@ initAi({
   shownRows: () => shownRows(),
   filterLabel: () => filterLabel(),
   onReviewChange: () => { if (tab === "transactions") renderTransactions(); else if (tab === "logs") renderLogs(); },
+});
+
+// ---------- Net worth + Distribution tabs (see networth-page.js) ----------
+initNetworth({
+  call, setStatus, queueOp: (op) => queueOp(op),
+  setTxCategories: (items) => setTxCategories(items),
+  get accounts() { return accounts; }, get txns() { return txns; }, get cats() { return cats; },
 });
 
 // ---------- multi-select + copy/paste of categories (see cell-select.js) ----------
@@ -89,7 +99,7 @@ $("sumInline").onclick = () => setView({ inline: !view.inline });
 
 
 // ---------- tabs ----------
-const TABS = ["summary", "transactions", "logs", "settings"];
+const TABS = ["summary", "transactions", "networth", "distribution", "logs", "settings"];
 let tab = null;
 let pageId = null; // a custom page (#page/<id>): the Summary, showing only that page's categories
 let editingCategories = false;
@@ -126,6 +136,8 @@ function renderTab() {
   else if (tab === "transactions") renderTransactions();
   else if (tab === "settings") renderSettings();
   else if (tab === "logs") renderLogs();
+  else if (tab === "networth") { if (loaded) renderNetworth($("networthBody")); }
+  else if (tab === "distribution") { if (loaded) renderDistribution($("distributionBody")); }
 }
 window.addEventListener("hashchange", () => showTab(location.hash.slice(1)));
 
@@ -145,9 +157,9 @@ async function load() {
   let st;
   try {
     st = await call("getStatus");
-    [accounts, txns, cats, budget] = st.initialized
-      ? await Promise.all([call("listAccounts"), call("getAllTransactions"), call("getCategories"), call("getBudget")])
-      : [[], [], st.configured ? await call("getCategories") : cats, emptyBudget()];
+    [accounts, txns, cats, budget, networth, balances] = st.initialized
+      ? await Promise.all([call("listAccounts"), call("getAllTransactions"), call("getCategories"), call("getBudget"), call("getNetworth"), call("getBalances")])
+      : [[], [], st.configured ? await call("getCategories") : cats, emptyBudget(), emptyNetworth(), { version: 1, snapshots: [] }];
   } catch (e) {
     setStatus(`Couldn't load from GitHub: ${e.message}`, "bad");
     return;
@@ -161,9 +173,12 @@ async function load() {
   }
   if (outboxState.categories) cats = outboxState.categories.doc;
   if (outboxState.budget) budget = outboxState.budget.doc;
+  if (outboxState.networth) networth = outboxState.networth.doc;
+  setNetworthData(networth, balances);
   renderSaveState();
   setCategories(cats);
   loaded = true;
+  applyContribCategories(); // new contributions get their account's category
 
   if (!st.configured) { setStatus("Not connected to your data repo yet. Fill in the connection below.", "warn"); showTab("settings"); }
   else if (!st.initialized) setStatus(`${st.repo} has no data yet. Save a page from the extension to set it up.`, "warn");

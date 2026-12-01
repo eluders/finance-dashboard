@@ -27,6 +27,11 @@ for (const f of files) {
   const pend = r.transactions.filter((t) => t.status === "pending").length;
   const pos = r.transactions.filter((t) => t.amountCents > 0).length;
   console.log(`${r.extractorId}/${r.method}  account=${JSON.stringify(r.account)}  balance=${r.balanceCents != null ? money(r.balanceCents) : "?"} (${r.balanceLabel})`);
+  for (const sn of r.snapshots || []) {
+    console.log(`  snapshot ${JSON.stringify(sn.account)} balance=${money(sn.balanceCents)}${sn.asOf ? ` as of ${sn.asOf}` : ""}`);
+    for (const h of sn.holdings || []) console.log(`    ${h.symbol || "-"} | ${h.name} | ${money(h.valueCents)}`);
+  }
+  if (r.warnings?.length) console.log("  warnings:", r.warnings.join(" | "));
   console.log(`${r.transactions.length} txns: ${pend} pending, ${pos} money-in, ${r.transactions.length - pos} money-out, ${r.transactions.filter((t) => t.bankRef).length} with bankRef`);
   for (const w of r.warnings) console.log("  ! " + w);
   if (showRows) for (const t of r.transactions) console.log(`  ${t.date} ${t.postedDate || "          "} ${t.status.padEnd(7)} ${money(t.amountCents).padStart(11)}  ${t.description.slice(0, 60)}${t.bankRef ? "  [" + t.bankRef + "]" : ""}`);

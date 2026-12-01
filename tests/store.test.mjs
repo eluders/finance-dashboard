@@ -166,3 +166,17 @@ test("counted-amount override: splits add up to the override; $0 = not counted; 
   s = await edit({ overrideCents: -120000 });
   assert.equal(s.overrideCents, undefined, "override equal to the bank amount is dropped");
 });
+
+test("saveSnapshots: creates accounts by institution + last4/key, one snapshot per account per day, holdings kept", async () => {
+  const snap = (cents, extra = {}) => ({ account: { name: "Acme 401(k)", last4: null, key: "acme-401-k", type: "401k" }, balanceCents: cents, holdings: [{ symbol: "VTSAX", name: "VTSAX", valueCents: cents }], ...extra });
+  const r1 = await store.saveSnapshots({ institution: "guideline", snapshots: [snap(100000)] });
+  assert.equal(r1.saved[0].accountId, "guideline-401k-acme-401-k");
+  await store.saveSnapshots({ institution: "guideline", snapshots: [snap(110000)] }); // same day: replaces
+  await store.saveSnapshots({ institution: "guideline", snapshots: [snap(90000, { asOf: "2026-10-31" })] });
+  const accts = await store.listAccounts();
+  assert.equal(accts.filter((a) => a.institution === "guideline").length, 1, "matched by key, not duplicated");
+  assert.equal(accts[0].key, "acme-401-k");
+  const bal = await store.getBalances();
+  assert.deepEqual(bal.snapshots.map((s) => [s.date === "2026-10-31" ? "asOf" : "today", s.balanceCents, s.holdings[0].valueCents]), [["today", 110000, 110000], ["asOf", 90000, 90000]]);
+  assert.equal(store.accountIdFor("fidelity", { type: "ira_roth", last4: "3333" }), "fidelity-ira-roth-3333");
+});

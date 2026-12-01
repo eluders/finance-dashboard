@@ -5,6 +5,7 @@ import { applyState, editableState, EDITABLE_FIELDS, trackedCents } from "./edit
 import { normalizeCategories, validateCategories } from "./categories.js";
 import { storage } from "./platform.js";
 import { BUDGET_FILE, normalizeBudget, validateBudget } from "./budget.js";
+import { NETWORTH_FILE, normalizeNetworth, validateNetworth } from "./networth.js";
 
 export const DEFAULT_CATEGORIES = [
   { id: "income", name: "Income", group: "Income" },
@@ -58,6 +59,8 @@ export async function getRepo() {
 export const txPath = (accountId, year) => `transactions/${accountId}/${year}.json`;
 const newId = () => crypto.randomUUID().replace(/-/g, "").slice(0, 16);
 const yearOf = (date) => date.slice(0, 4);
+/** Today's date where the user is (balances are dated by the user's day, not UTC's). */
+export const localDate = (d = new Date()) => new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
 const sortTx = (list) => list.sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));
 
 export async function initDataRepo() {
@@ -163,6 +166,62 @@ export async function getBudget() {
   return normalizeBudget(head ? await repo.readJSON(BUDGET_FILE, head, null) : null);
 }
 
+export async function getNetworth() {
+  const repo = await getRepo();
+  const head = await repo.headSha();
+  return normalizeNetworth(head ? await repo.readJSON(NETWORTH_FILE, head, null) : null);
+}
+
+export async function getBalances() {
+  const repo = await getRepo();
+  const head = await repo.headSha();
+  return (head ? await repo.readJSON("balances.json", head, null) : null) || { version: 1, snapshots: [] };
+}
+
+/** The account id a page's account gets: institution-type-last4 (or -key when the page shows no number). */
+export const accountIdFor = (institution, a) => String(`${institution}-${a.type || "other"}-${a.last4 || a.key || a.name}`).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+/** The saved account a page's account is: same institution and last 4 (or key). */
+export const findAccount = (accounts, institution, a) => accounts.find((x) => x.institution === institution && (a.last4 ? x.last4 === a.last4 : !!a.key && x.key === a.key));
+
+/**
+ * Saves the balances read from a page (net worth), one commit. Accounts are matched by institution +
+ * last 4 (or key) and created if new. One snapshot per account per day: saving again the same day
+ * replaces it. snapshots: [{ account: { name, last4, key, type }, balanceCents, asOf?, holdings? }]
+ */
+export async function saveSnapshots({ institution, snapshots, meta = {} }) {
+  if (!institution || !snapshots?.length) throw new Error("No balances to save.");
+  const repo = await getRepo();
+  await ensureInitialized(repo);
+  const now = new Date().toISOString();
+  const id = `bal_${now.replace(/[:.]/g, "-")}`;
+  let saved;
+  await repo.transact(async (read) => {
+    const acctDoc = await read("accounts.json", { version: 1, accounts: [] });
+    const bal = await read("balances.json", { version: 1, snapshots: [] });
+    let newAccounts = false;
+    saved = [];
+    for (const sn of snapshots) {
+      if (!Number.isInteger(sn.balanceCents)) throw new Error(`Bad balance for ${sn.account?.name}.`);
+      let acct = findAccount(acctDoc.accounts, institution, sn.account);
+      if (!acct) {
+        acct = { id: accountIdFor(institution, sn.account), institution, type: sn.account.type || "other", name: String(sn.account.name || institution).slice(0, 60), last4: sn.account.last4 || null, ...(sn.account.key ? { key: sn.account.key } : {}), createdAt: now };
+        acctDoc.accounts.push(acct);
+        newAccounts = true;
+      }
+      const date = sn.asOf || localDate();
+      bal.snapshots = bal.snapshots.filter((x) => !(x.accountId === acct.id && x.date === date));
+      bal.snapshots.push({ accountId: acct.id, date, balanceCents: sn.balanceCents, ...(sn.holdings?.length ? { holdings: sn.holdings.map((h) => ({ symbol: h.symbol || null, name: h.name || h.symbol, valueCents: h.valueCents })) } : {}), source: id });
+      saved.push({ accountId: acct.id, name: acct.name, date, balanceCents: sn.balanceCents });
+    }
+    const imports = await read("imports.json", { version: 1, imports: [] });
+    imports.imports.push({ id, kind: "balances", at: now, accounts: saved.map((x) => x.accountId), ...meta });
+    const files = [{ path: "balances.json", content: bal }, { path: "imports.json", content: imports }];
+    if (newAccounts) files.push({ path: "accounts.json", content: acctDoc });
+    return { files, message: `Balances: ${saved.map((x) => x.accountId).join(", ")}` };
+  });
+  return { id, saved };
+}
+
 const corrEntry = (t, accountId, c, at) => ({ at, txId: t.id, accountId, description: t.description, merchant: t.merchant, amountCents: t.amountCents, ...c });
 
 /** Finds a stored transaction by id, looking in its year's file and the neighbors (dates can cross Dec/Jan when pending posts). */
@@ -182,9 +241,10 @@ async function locate(getDoc, accountId, id, date) {
  * txEdits: [{ key, accountId, id, date, state }]; categories: full v2 doc or null; budget: full budget doc or null.
  * Per-edit problems (transaction gone) don't sink the batch: they come back in `failed`.
  */
-export async function applyEdits({ txEdits = [], categories = null, budget = null }) {
+export async function applyEdits({ txEdits = [], categories = null, budget = null, networth = null }) {
   if (categories) validateCategories(categories);
   if (budget) validateBudget(budget);
+  if (networth) validateNetworth(networth);
   const repo = await getRepo();
   await ensureInitialized(repo);
   let out;
@@ -213,7 +273,8 @@ export async function applyEdits({ txEdits = [], categories = null, budget = nul
     }
     if (categories) files.push({ path: "categories.json", content: categories });
     if (budget) files.push({ path: BUDGET_FILE, content: budget });
-    const parts = [out.applied.length && `${out.applied.length} transaction edit${out.applied.length === 1 ? "" : "s"}`, categories && "categories", budget && "budget"].filter(Boolean);
+    if (networth) files.push({ path: NETWORTH_FILE, content: networth });
+    const parts = [out.applied.length && `${out.applied.length} transaction edit${out.applied.length === 1 ? "" : "s"}`, categories && "categories", budget && "budget", networth && "net worth"].filter(Boolean);
     return { files, message: `Dashboard: ${parts.join(" + ") || "no changes"}` };
   });
   return out;
@@ -397,7 +458,8 @@ export async function commitImport(plan) {
 
     if (plan.balanceCents != null) {
       const bal = await read("balances.json", { version: 1, snapshots: [] });
-      bal.snapshots.push({ accountId: plan.accountId, date: now.slice(0, 10), balanceCents: plan.balanceCents, source: importId });
+      bal.snapshots = bal.snapshots.filter((x) => !(x.accountId === plan.accountId && x.date === localDate()));
+      bal.snapshots.push({ accountId: plan.accountId, date: localDate(), balanceCents: plan.balanceCents, source: importId });
       files.push({ path: "balances.json", content: bal });
     }
     return { files, message: `Import ${plan.accountId}: +${added.length} ~${plan.updates.length} -${removed.size}` };

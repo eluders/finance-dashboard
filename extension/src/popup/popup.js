@@ -6,6 +6,11 @@ const EXTRACT_FILES = [
   "src/content/common.js",
   "src/content/extractors/generic.js",
   "src/content/extractors/wellsfargo.js",
+  "src/content/extractors/ally.js",
+  "src/content/extractors/fidelity.js",
+  "src/content/extractors/guideline.js",
+  "src/content/extractors/ascensus.js",
+  "src/content/extractors/bofahsa.js",
   "src/content/run-extract.js",
 ];
 
@@ -24,6 +29,7 @@ async function init() {
   $("extract").onclick = () => run(extract);
   $("capture").onclick = () => run(capture);
   $("save").onclick = () => run(save);
+  $("saveBalances").onclick = () => run(saveBalances);
 
   const { settings, lastSave } = await chrome.storage.local.get(["settings", "lastSave"]);
   if (!settings?.ghToken) { $("notConfigured").hidden = false; return; }
@@ -59,7 +65,8 @@ async function extract() {
   const frames = results.map((r) => r.result).filter((r) => r && r.ok);
   const failed = results.map((r) => r.result).find((r) => r && !r.ok);
   if (!frames.length) throw new Error(failed?.error || "Extraction returned nothing.");
-  extraction = frames.sort((a, b) => b.transactions.length - a.transactions.length)[0];
+  const weight = (r) => r.transactions.length + (r.snapshots?.length || 0);
+  extraction = frames.sort((a, b) => weight(b) - weight(a))[0];
   await chrome.storage.session.set({ lastExtraction: extraction });
   await showExtraction();
   status("");
@@ -70,33 +77,63 @@ async function showExtraction() {
   clearPlan();
   const x = extraction;
   $("summary").innerHTML = "";
+  const snaps = x.snapshots || [];
   $("summary").append(
-    el("b", {}, `${x.transactions.length} transactions`),
+    el("b", {}, x.transactions.length || !snaps.length ? `${x.transactions.length} ${snaps.length ? "contributions" : "transactions"}` : `${snaps.length} balance${snaps.length === 1 ? "" : "s"}`),
     el("span", { class: "muted" }, ` via ${x.extractorId}`),
     x.balanceCents != null ? el("span", { class: "muted" }, ` · ${x.balanceLabel || "balance"} ${fmtMoney(x.balanceCents)}`) : "",
   );
   $("warnings").textContent = (x.warnings || []).join(" ");
+  renderSnapshots();
   accounts = await call("listAccounts");
+  if (!x.transactions.length) { $("accountBox").innerHTML = ""; return; } // balances only
   detectAccount();
   if (target.mode !== "manual") await compare(); // the account is known: compare right away
+}
+
+/** Balances (and holdings) read from the page, for net worth: saved with "Save balances". */
+function renderSnapshots() {
+  const snaps = extraction.snapshots || [];
+  const box = $("snapshots");
+  box.innerHTML = "";
+  $("saveBalances").hidden = !snaps.length;
+  if (!snaps.length) return;
+  box.append(el("table", { class: "dense" },
+    el("thead", {}, el("tr", {}, el("th", {}, "Account"), el("th", {}, "Holdings"), el("th", { class: "num" }, "Balance"))),
+    el("tbody", {}, snaps.map((sn) => el("tr", {},
+      el("td", {}, `${sn.account.name}${sn.account.last4 ? ` …${sn.account.last4}` : ""}`, sn.asOf ? el("span", { class: "muted" }, ` as of ${fmtDate(sn.asOf)}`) : ""),
+      el("td", { class: "muted", title: (sn.holdings || []).map((h) => `${h.symbol || h.name}: ${fmtMoney(h.valueCents)}`).join("\n") }, (sn.holdings || []).map((h) => h.symbol || h.name).join(", ")),
+      el("td", { class: "num" }, fmtMoney(sn.balanceCents)),
+    )))));
+  $("saveBalances").textContent = `Save ${snaps.length === 1 ? "balance" : `${snaps.length} balances`} (net worth)`;
+}
+
+async function saveBalances() {
+  const snaps = extraction.snapshots || [];
+  if (!snaps.length) return;
+  status("Saving balances to GitHub…");
+  const r = await call("saveSnapshots", { institution: extraction.institution, snapshots: snaps, meta: { extractorId: extraction.extractorId, url: extraction.url, extractedAt: extraction.extractedAt } });
+  $("saveBalances").hidden = true;
+  status(`Saved ${r.saved.map((x) => `${x.name} ${fmtMoney(x.balanceCents)}`).join(", ")}.`, "good");
 }
 
 /** Picks the account from the page itself (institution + last 4). Never defaults to some other account. */
 function detectAccount() {
   const x = extraction;
   const last4 = x.account?.last4;
+  const key = x.account?.key;
   const box = $("accountBox");
   box.innerHTML = "";
 
-  if (x.institution && last4) {
-    const match = accounts.find((a) => a.institution === x.institution && a.last4 === last4);
+  if (x.institution && (last4 || key)) {
+    const match = accounts.find((a) => a.institution === x.institution && (last4 ? a.last4 === last4 : a.key === key));
     if (match) {
       target = { mode: "existing", account: match };
       box.append(el("div", { class: "row" }, "Account: ", accountBadge(match), el("b", {}, match.name), el("span", { class: "muted" }, "(detected from page)")));
       return;
     }
     const type = x.account.type || "checking";
-    target = { mode: "new", account: { id: slug(`${x.institution}-${type}-${last4}`), institution: x.institution, type, name: (x.account.name || `${x.institution} ${type}`).slice(0, 50), last4, isNew: true } };
+    target = { mode: "new", account: { id: slug(`${x.institution}-${type}-${last4 || key}`), institution: x.institution, type, name: (x.account.name || `${x.institution} ${type}`).slice(0, 50), last4: last4 || null, ...(key ? { key } : {}), isNew: true } };
     box.append(el("div", { class: "row" },
       "New account ", accountBadge(target.account), " will be created:",
       el("input", { id: "naName", value: target.account.name, size: 34, title: "Display name" }),
@@ -186,8 +223,9 @@ function renderPlan() {
   $("preview").innerHTML = "";
   $("preview").append(table);
   const changes = plan.add.length + plan.updates.length + plan.stalePending.length;
-  $("save").hidden = changes === 0;
-  $("save").textContent = `Save ${plan.add.length} new, ${plan.updates.length} updates to …${plan.account.last4 || plan.account.name}`;
+  const balanceOnly = changes === 0 && extraction.balanceCents != null;
+  $("save").hidden = changes === 0 && !balanceOnly;
+  $("save").textContent = balanceOnly ? `Save balance ${fmtMoney(extraction.balanceCents)} to …${plan.account.last4 || plan.account.name}` : `Save ${plan.add.length} new, ${plan.updates.length} updates to …${plan.account.last4 || plan.account.name}`;
 }
 
 async function save() {

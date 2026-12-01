@@ -9,6 +9,7 @@ const handlers = {
   listAccounts: () => store.listAccounts(),
   getTransactions: ({ accountId, years }) => store.getTransactions(accountId, years),
   commitImport: ({ plan }) => saveTracked(() => store.commitImport(plan), plan),
+  saveSnapshots: (p) => saveTracked(() => store.saveSnapshots(p), { accountId: p.institution, add: [] }),
 };
 
 /** Records the outcome of a save where the popup/dashboard can find it, and badges the toolbar icon. */

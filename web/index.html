@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <!-- Only our own scripts may run, and the page may only talk to GitHub's and Anthropic's APIs. -->
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src https://api.github.com https://api.anthropic.com; base-uri 'none'; form-action 'none'" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src https://api.github.com https://api.anthropic.com https://api.gold-api.com; base-uri 'none'; form-action 'none'" />
   <meta name="referrer" content="no-referrer" />
   <meta name="robots" content="noindex" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
@@ -17,6 +17,8 @@
       <nav class="tabs">
         <a href="#summary" data-tab="summary">Summary</a>
         <a href="#transactions" data-tab="transactions">Transactions</a>
+        <a href="#networth" data-tab="networth">Net worth</a>
+        <a href="#distribution" data-tab="distribution">Distribution</a>
         <a href="#logs" data-tab="logs">Logs</a>
         <a href="#settings" data-tab="settings">Settings</a>
       </nav>
@@ -58,6 +60,14 @@
       </div>
       <div id="reviewBanner" class="review-banner" hidden></div>
       <div id="txns"></div>
+    </section>
+
+    <section id="tab-networth" hidden>
+      <div id="networthBody"></div>
+    </section>
+
+    <section id="tab-distribution" hidden>
+      <div id="distributionBody"></div>
     </section>
 
     <section id="tab-logs" hidden>
