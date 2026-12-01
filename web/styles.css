@@ -328,3 +328,13 @@ tr.formula-row .formula-name::before { content: "="; color: var(--muted); font-w
 .cat-pop-g { color: #9aa0ad; font-size: 11px; }
 .cat-pop-none { color: #8a90a0; padding: 6px 8px; }
 #txns td.cat-cell.cursor { box-shadow: inset 3px 0 0 var(--accent), inset 0 0 0 2px #8eaaf0; }
+
+/* Custom pages: tabs at the top right after a divider; checkbox columns in Edit categories */
+.page-tabs { margin-right: 14px; }
+.page-tabs::before { content: ""; align-self: center; height: 24px; border-left: 1px solid #c9cdd6; margin-right: 10px; }
+.page-checks { display: flex; margin-left: auto; }
+.page-col { width: 96px; display: flex; justify-content: center; align-items: center; gap: 2px; }
+.page-col input[type=checkbox] { width: 16px; height: 16px; cursor: pointer; }
+.page-col .page-name { width: 66px; font-weight: 600; text-align: center; }
+.page-col .icon { padding: 0 3px; }
+.page-head { position: sticky; top: calc(var(--topbar-h, 52px) + var(--sumbar-h, 50px)); z-index: 4; background: var(--card); padding: 6px 0; border-bottom: 1px solid var(--line); }

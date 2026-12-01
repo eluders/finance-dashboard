@@ -5,6 +5,8 @@
 // the same list as the regular groups, so it's ordered, colored and section-broken the same way.
 // archivedFrom ("YYYY-MM") retires a category from that month on: earlier months still show it, later
 // months show it grayed out, and transactions still in it from then on are flagged for reassigning.
+// pages (optional): [{ id, name, categories: [category id], formulas?: [formula group id] }]: the
+// user's own Summary pages (e.g. one per person), each showing only the ticked categories (and formula rows).
 // Category ids are stable (renames don't touch transactions). v1 (flat list with `group`) is migrated on read.
 //
 // Built-in "Archive" (id "archive"): not part of the user's groups. Archived transactions are hidden
@@ -93,6 +95,17 @@ export function validateCategories(doc) {
       if (c.note != null && (typeof c.note !== "string" || c.note.length > 2000)) throw new Error(`The note on "${c.name}" is too long (2000 characters max).`);
       if (c.id === ARCHIVE_ID) throw new Error(`"${c.name}" uses the id reserved for the built-in Archive.`);
       ids.add(c.id);
+    }
+  }
+  if (doc.pages != null) {
+    if (!Array.isArray(doc.pages)) throw new Error("Bad page list.");
+    const pids = new Set();
+    for (const p of doc.pages) {
+      if (typeof p?.id !== "string" || !p.id || pids.has(p.id)) throw new Error("Every page needs its own id.");
+      if (typeof p.name !== "string" || !p.name.trim()) throw new Error("Every page needs a name.");
+      if (!Array.isArray(p.categories) || p.categories.some((x) => typeof x !== "string")) throw new Error(`Page "${p.name}" has a bad category list.`);
+      if (p.formulas != null && (!Array.isArray(p.formulas) || p.formulas.some((x) => typeof x !== "string"))) throw new Error(`Page "${p.name}" has a bad formula list.`);
+      pids.add(p.id);
     }
   }
   return doc;

@@ -1071,3 +1071,55 @@ test("formula groups: a row that adds and subtracts other groups' totals; ordere
   assert.ok(![...$("#txns select.cell-select").querySelectorAll("optgroup")].some((o) => o.label === "Same as Food"), "no dropdown entry");
   assert.ok(!$$("#filterCategory .cat-picker-group label.group").some((l) => l.textContent === "Same as Food"), "not in the category filter");
 });
+
+test("custom pages: a checkbox column per page in Edit categories; each page is a tab at the top right showing only its categories", async () => {
+  await go("#summary");
+  $("#sumYear").value = "2027"; fire($("#sumYear"), "change");
+  assert.equal($("#pageTabs").hidden, true, "no pages yet: no tab strip");
+  $("#editCategories").click();
+  button("#summaryBody", "+ Page").click();
+  const pageName = $("#summaryBody .page-head .page-name");
+  pageName.value = "Alex"; fire(pageName, "input");
+  const catRow = (name) => $$("#summaryBody .cat-row").find((r) => r.querySelector("input").value === name);
+  const groupBox = (name) => $$("#summaryBody .cat-group > .row").find((r) => r.querySelector(".cat-group-name")?.value === name).querySelector(".page-checks input");
+  const box = catRow("Groceries").querySelector(".page-checks input");
+  assert.ok(box, "every category row has a checkbox per page");
+  box.checked = true; fire(box, "change");
+  const food = groupBox("Food");
+  assert.ok(food.indeterminate || food.checked, "the group box shows its categories' state");
+  button("#summaryBody", "Save categories").click();
+  await settle();
+
+  const tabLink = $("#pageTabs a");
+  assert.equal($("#pageTabs").hidden, false);
+  assert.equal(tabLink.textContent, "Alex", "the page is a tab");
+  await go(tabLink.getAttribute("href"));
+  assert.ok(tabLink.classList.contains("active"));
+  assert.ok(!$('.tabs a[data-tab="summary"]').classList.contains("active"), "Summary isn't highlighted on a page");
+  assert.equal($("#tab-summary").hidden, false, "a page is the Summary, filtered");
+  assert.ok(sumRow("Groceries") && sumRow("Food"), "ticked category and its group");
+  assert.equal(sumRow("Subscriptions"), undefined, "unticked categories are left out");
+  assert.equal(sumRow("Uncategorized"), undefined);
+  assert.deepEqual(outboxNow().categories.doc.pages, [{ id: "page", name: "Alex", categories: ["groceries"] }], "saved with the categories");
+
+  // a group's box ticks the whole group
+  $("#editCategories").click();
+  const subGroup = catRow("Subscriptions").closest(".cat-group").querySelector(".cat-group-name").value;
+  const sub = groupBox(subGroup);
+  sub.checked = true; fire(sub, "change");
+  assert.ok(groupBox(subGroup).checked);
+  assert.ok(catRow("Subscriptions").querySelector(".page-checks input").checked, "ticks its categories");
+  button("#summaryBody", "Save categories").click();
+  await settle();
+  assert.ok(sumRow("Subscriptions"), "the whole group is on the page now");
+
+  // deleting the page removes its tab; its link falls back to the Summary
+  $("#editCategories").click();
+  $("#summaryBody .page-head .page-col button").click();
+  button("#summaryBody", "Save categories").click();
+  await settle();
+  assert.equal($("#pageTabs").hidden, true, "deleted: no tab");
+  assert.equal(outboxNow().categories.doc.pages, undefined);
+  await go("#page/page");
+  assert.equal(window.location.hash, "#summary", "a deleted page falls back to the Summary");
+});

@@ -91,16 +91,35 @@ $("sumInline").onclick = () => setView({ inline: !view.inline });
 // ---------- tabs ----------
 const TABS = ["summary", "transactions", "logs", "settings"];
 let tab = null;
+let pageId = null; // a custom page (#page/<id>): the Summary, showing only that page's categories
 let editingCategories = false;
+const currentPage = () => (pageId ? (cats.pages || []).find((p) => p.id === pageId) || null : null);
 
 function showTab(name) {
-  if (!TABS.includes(name)) name = "summary";
-  tab = name;
-  document.body.dataset.tab = name; // the AI panel only shows on Transactions
-  for (const t of TABS) $(`tab-${t}`).hidden = t !== name;
-  for (const a of document.querySelectorAll(".tabs a")) a.classList.toggle("active", a.dataset.tab === name);
-  if (location.hash !== `#${name}`) history.replaceState(null, "", `#${name}`);
+  let page = null;
+  if (name.startsWith("page/")) {
+    page = decodeURIComponent(name.slice(5));
+    if (loaded && !(cats.pages || []).some((p) => p.id === page)) { name = "summary"; page = null; } // deleted page
+  } else if (!TABS.includes(name)) name = "summary";
+  pageId = page;
+  tab = page ? "summary" : name; // a page is the Summary section, filtered
+  document.body.dataset.tab = tab; // the AI panel only shows on Transactions
+  for (const t of TABS) $(`tab-${t}`).hidden = t !== tab;
+  markActiveTab();
+  const hash = page ? `#page/${encodeURIComponent(page)}` : `#${name}`;
+  if (location.hash !== hash) history.replaceState(null, "", hash);
   renderTab();
+}
+function markActiveTab() {
+  for (const a of document.querySelectorAll(".tabs a")) a.classList.toggle("active", pageId ? a.dataset.page === pageId : !a.dataset.page && a.dataset.tab === tab);
+}
+/** One tab per custom page, at the right of the top bar after a divider. */
+function buildPageTabs() {
+  const nav = $("pageTabs");
+  const pages = cats.pages || [];
+  nav.hidden = !pages.length;
+  nav.replaceChildren(...pages.map((p) => el("a", { href: `#page/${encodeURIComponent(p.id)}`, "data-page": p.id, title: `${p.name}: the Summary with only ${p.name}'s categories` }, p.name)));
+  markActiveTab();
 }
 function renderTab() {
   if (tab === "summary") renderSummary();
@@ -167,6 +186,7 @@ function fillAccountSelect(sel) {
 function setCategories(doc) {
   cats = doc;
   catIdx = categoryIndex(doc);
+  buildPageTabs();
   if ($("filterCategory")) buildCategoryFilter();
   const esc = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/"/g, "&quot;");
   catOptionsHtml = `<option value="">Uncategorized</option>` + doc.groups.filter((g) => !isFormula(g)).map((g) =>
@@ -346,6 +366,7 @@ function showYearRange() {
 }
 
 function renderSummary() {
+  if (pageId && loaded && !currentPage()) { showTab("summary"); return; } // the page was deleted
   showYearRange();
   $("sumPred").hidden = editingCategories;
   $("sumPred").classList.toggle("on", view.predict);
@@ -389,7 +410,9 @@ function renderTable(body) {
   const catArr = (id) => sums.get(id) || Array(12).fill(0);
   const off = (c, m) => archivedAt(c, yms[m]);
   // shown if in use for at least one month of this year, or if money is still in it
-  const visible = (c) => !c.archivedFrom || c.archivedFrom > yms[0] || catArr(c.id).some((v) => v);
+  const page = currentPage();
+  const onPage = (c) => !page || page.categories.includes(c.id);
+  const visible = (c) => onPage(c) && (!c.archivedFrom || c.archivedFrom > yms[0] || catArr(c.id).some((v) => v));
   const entry = (id) => budgetEntry(budget, year, id);
   // predictions for archived months don't count (they're kept, in case the category comes back)
   const predMonths = (c) => entryMonths(entry(c.id)).map((v, m) => (off(c, m) ? null : v));
@@ -548,9 +571,10 @@ function renderTable(body) {
   // need no flip.
   const allTime = cats.groups.some(isFormula) ? allTimeTotals() : null;
   const dirOf = (grp) => (grp.categories.reduce((a, c) => a + (allTime.get(c.id) || 0), 0) < 0 ? -1 : 1);
-  cats.groups.forEach((g, gi) => {
-    const brk = g.sectionBreak && gi > 0 ? " section-start" : "";
+  cats.groups.forEach((g) => {
+    const brk = g.sectionBreak && blocks.length ? " section-start" : "";
     if (isFormula(g)) {
+      if (page && !(page.formulas || []).includes(g.id)) return; // not ticked for this page
       // a formula group: one row, the signed sum of its groups' rows (actual, predicted and last year)
       // (each term counts the same categories its group's own row does)
       const terms = formulaTerms(g, cats).map((t) => ({ sign: t.sign, dir: dirOf(t.group), cs: t.group.categories.filter(visible) }));
@@ -561,7 +585,7 @@ function renderTable(body) {
       return;
     }
     const cs = g.categories.filter(visible);
-    if (g.categories.length && !cs.length) return; // every category archived before this year
+    if (!cs.length && (page || g.categories.length)) return; // none on this page, or every category archived before this year
     const allOff = (m) => cs.length > 0 && cs.every((c) => off(c, m));
     const anyStray = (m) => cs.some((c) => off(c, m) && catArr(c.id)[m]);
     const rows = [paint(line(g.name, sumArr(cs.map((c) => catArr(c.id))), { cls: "group-row", category: `g:${g.id}`, aggTerms: view.inline || showPred ? [{ sign: 1, cs }] : null, offAt: allOff, strayAt: anyStray, last: lastTotal(cs.map((c) => c.id)) }), g, "group", `g:${g.id}`)];
@@ -571,8 +595,9 @@ function renderTable(body) {
     }
     blocks.push(block(rows, brk));
   });
-  if (sums.has(UNCAT)) blocks.push(block([line("Uncategorized", sums.get(UNCAT), { cls: "uncat-row", category: UNCAT, last: lastTotal([UNCAT]) })], " section-start"));
+  if (sums.has(UNCAT) && !page) blocks.push(block([line("Uncategorized", sums.get(UNCAT), { cls: "uncat-row", category: UNCAT, last: lastTotal([UNCAT]) })], " section-start"));
 
+  if (page && !blocks.length) blocks.push(el("div", { class: "card muted" }, `Nothing on ${page.name}'s page yet. In Edit categories, tick categories in the "${page.name}" column.`));
   body.append(el("div", { class: "sum-tables" }, head, blocks));
   pinSummaryHead();
   refresh();
@@ -676,7 +701,10 @@ function openTransactions({ category = "", date = "", account = "" }) {
   $("filterAccount").value = account;
   fillDateFilter();
   if (!category) setCategoryFilter(allButArchive());
-  else if (category.startsWith("g:")) setCategoryFilter(cats.groups.find((g) => g.id === category.slice(2))?.categories.map((c) => c.id) || []);
+  else if (category.startsWith("g:")) {
+    const page = tab === "summary" ? currentPage() : null; // on a page, its share of the group
+    setCategoryFilter((cats.groups.find((g) => g.id === category.slice(2))?.categories || []).filter((c) => !page || page.categories.includes(c.id)).map((c) => c.id));
+  }
   else setCategoryFilter([category]);
   $("filterDate").value = date;
   $("dateRange").hidden = true;
@@ -1092,6 +1120,29 @@ function drawCategoryEditor() {
   const allIds = () => [ARCHIVE_ID, ...draft.groups.flatMap((g) => g.categories.map((c) => c.id))];
   const dirty = () => JSON.stringify(draft) !== JSON.stringify(cats);
   const markDirty = () => { $("catDirty").textContent = dirty() ? "Unsaved changes" : ""; };
+  const pages = draft.pages || [];
+
+  // Pages: one checkbox column per page at the right of every row. A group's box ticks all its categories.
+  const checks = (boxes) => el("span", { class: "page-checks" }, boxes);
+  const pageBox = (p, label, { checked, indeterminate = false, disabled = false, onchange }) => {
+    const cb = el("input", { type: "checkbox", "aria-label": `${label} on ${p.name || "this page"}`, title: `Show ${label} on ${p.name || "this page"}`, disabled: disabled || null });
+    cb.checked = cb.defaultChecked = checked;
+    cb.indeterminate = indeterminate;
+    cb.onchange = () => { onchange(cb.checked); drawCategoryEditor(); };
+    return el("label", { class: "page-col" }, cb);
+  };
+  const setIn = (list, id, on) => { const i = list.indexOf(id); if (on && i < 0) list.push(id); if (!on && i >= 0) list.splice(i, 1); };
+  const catChecks = (c) => checks(pages.map((p) => pageBox(p, c.name, { checked: p.categories.includes(c.id), onchange: (on) => setIn(p.categories, c.id, on) })));
+  const groupChecks = (g) => {
+    const ids = g.categories.filter((c) => !c.archivedFrom).map((c) => c.id);
+    return checks(pages.map((p) => {
+      const n = ids.filter((id) => p.categories.includes(id)).length;
+      return pageBox(p, `all of ${g.name}`, { checked: !!ids.length && n === ids.length, indeterminate: n > 0 && n < ids.length, disabled: !ids.length,
+        onchange: (on) => { for (const id of ids) setIn(p.categories, id, on); } });
+    }));
+  };
+  const formulaChecks = (g) => checks(pages.map((p) => pageBox(p, g.name, { checked: (p.formulas || []).includes(g.id),
+    onchange: (on) => { p.formulas ||= []; setIn(p.formulas, g.id, on); if (!p.formulas.length) delete p.formulas; } })));
 
   /** One category: name, usage, Archive… (or archived-from month + Unarchive), delete. Archived rows can't be dragged. */
   const catRow = (g, c) => {
@@ -1099,7 +1150,11 @@ function drawCategoryEditor() {
     name.oninput = () => {
       c.name = name.value;
       // brand-new categories take their id from the first real name
-      if (!cats.groups.some((x) => x.categories.some((y) => y.id === c.id)) && name.value.trim()) c.id = uniqueId(name.value, allIds().filter((id) => id !== c.id));
+      if (!cats.groups.some((x) => x.categories.some((y) => y.id === c.id)) && name.value.trim()) {
+        const old = c.id;
+        c.id = uniqueId(name.value, allIds().filter((id) => id !== c.id));
+        for (const p of pages) p.categories = p.categories.map((id) => (id === old ? c.id : id));
+      }
       markDirty();
     };
     const n = used[c.id] || 0;
@@ -1120,7 +1175,7 @@ function drawCategoryEditor() {
     const row = el("div", { class: `row ${c.archivedFrom ? "archived-row" : "cat-row"}` });
     if (c.archivedFrom) row.append(name, el("span", { class: "muted group-of", title: "Its group in earlier years" }, g.name));
     else row.append(dragHandle(row, "cat"), name);
-    row.append(el("span", { class: "muted", style: "min-width:60px" }, n ? `${n} used` : ""), archive, del);
+    row.append(el("span", { class: "muted", style: "min-width:60px" }, n ? `${n} used` : ""), archive, del, catChecks(c));
     catOf.set(row, c);
     return row;
   };
@@ -1160,7 +1215,7 @@ function drawCategoryEditor() {
       g.formula.length ? null : el("div", { class: "muted cat-empty" }, "No terms yet: add a group's total with + Group term."));
 
     const gEl = el("div", { class: `cat-group formula-group${g.sectionBreak && gi > 0 ? " section-start" : ""}${g.color ? " colored" : ""}`, style: g.color ? `--gc: ${g.color}` : null });
-    gEl.append(el("div", { class: "row" }, dragHandle(gEl, "group"), color, el("span", { class: "formula-badge", title: "Formula group: adds and subtracts other groups' totals" }, "="), gname, preview, addTerm, brk, delGroup, noColor), list);
+    gEl.append(el("div", { class: "row" }, dragHandle(gEl, "group"), color, el("span", { class: "formula-badge", title: "Formula group: adds and subtracts other groups' totals" }, "="), gname, preview, addTerm, brk, delGroup, noColor, formulaChecks(g)), list);
     groupOf.set(gEl, g);
     previews.push(showPreview);
     showPreview();
@@ -1198,7 +1253,7 @@ function drawCategoryEditor() {
     if (!active.length) list.append(el("div", { class: "muted cat-empty" }, `Drag categories here${nArchived ? ` (${nArchived} archived)` : ""}`));
 
     const gEl = el("div", { class: `cat-group${g.sectionBreak && gi > 0 ? " section-start" : ""}${g.color ? " colored" : ""}`, style: g.color ? `--gc: ${g.color}` : null });
-    gEl.append(el("div", { class: "row" }, dragHandle(gEl, "group"), color, gname, addCat, brk, delGroup, noColor), list);
+    gEl.append(el("div", { class: "row" }, dragHandle(gEl, "group"), color, gname, addCat, brk, delGroup, noColor, groupChecks(g)), list);
     groupOf.set(gEl, g);
     // a category dragged anywhere over a group (even an empty one) lands in that group's list
     gEl.addEventListener("dragover", (e) => { if (drag?.kind === "cat") { list.querySelector(".cat-empty")?.remove(); dropInto(list, ".cat-row", e); } });
@@ -1222,7 +1277,34 @@ function drawCategoryEditor() {
     drawCategoryEditor();
   };
 
+  // column headers: a name box and ✕ per page, + Page to add one (it becomes a tab at the top right)
+  const addPage = el("button", { title: "A tab of your own (e.g. for one person): the Summary with only the categories ticked in its column" }, "+ Page");
+  addPage.onclick = () => {
+    draft.pages ||= [];
+    draft.pages.push({ id: uniqueId("page", draft.pages.map((p) => p.id)), name: `Page ${draft.pages.length + 1}`, categories: [] });
+    drawCategoryEditor();
+    box.querySelector(".page-head .page-col:last-child input")?.select();
+  };
+  const pageHead = el("div", { class: "row page-head" },
+    el("span", { class: "muted" }, pages.length ? "Pages: tick what each one shows (a group's box ticks all of it)." : "Pages: your own Summary tabs, each showing only the categories you tick."),
+    el("div", { class: "spacer" }), addPage,
+    checks(pages.map((p) => {
+      const name = el("input", { class: "page-name", value: p.name, "aria-label": "Page name", title: "Page name (its tab at the top right)" });
+      name.oninput = () => { p.name = name.value; markDirty(); };
+      const del = el("button", { class: "icon", title: `Delete the "${p.name}" page` }, "✕");
+      del.onclick = () => { draft.pages.splice(draft.pages.indexOf(p), 1); if (!draft.pages.length) delete draft.pages; drawCategoryEditor(); };
+      return el("span", { class: "page-col" }, name, del);
+    })));
+
   const onSave = () => {
+    // drop page ticks for categories / formula groups that were deleted
+    const catIds = new Set(draft.groups.flatMap((g) => g.categories.map((c) => c.id)));
+    const formulaIds = new Set(draft.groups.filter(isFormula).map((g) => g.id));
+    for (const p of draft.pages || []) {
+      p.name = p.name.trim();
+      p.categories = p.categories.filter((id) => catIds.has(id));
+      if (p.formulas) { p.formulas = p.formulas.filter((id) => formulaIds.has(id)); if (!p.formulas.length) delete p.formulas; }
+    }
     try { validateCategories(draft); } catch (e) { setStatus(e.message, "bad"); return; }
     if (dirty()) {
       const doc = structuredClone(draft);
@@ -1239,13 +1321,14 @@ function drawCategoryEditor() {
 
   box.append(el("div", { class: "card" },
     el("div", { class: "row", style: "justify-content:space-between" }, el("h2", { style: "margin:0" }, "Edit categories"), el("span", { id: "catDirty", class: "warn" }, dirty() ? "Unsaved changes" : "")),
-    el("div", { class: "muted", style: "margin:4px 0 8px" }, "Drag ☰ to reorder groups and categories, or to move a category into another group. This order is used in the summary and the dropdowns. Renaming keeps existing transactions linked. \"Section break\" leaves a bigger gap before this group on the Summary. \"Archive…\" retires a category from a month you pick and moves it into the ARCHIVE section at the bottom: earlier years still show it in its group, later months are grayed out, and anything still in it then shows red. A formula group (=) is a row that adds and subtracts other groups' totals, each as its row shows it (Income as money received, the others as money spent), so Income − Spending is what you kept. Its result shows its sign: −$X in red is a shortfall."),
+    el("div", { class: "muted", style: "margin:4px 0 8px" }, "\"+ Page\" adds a column of checkboxes at the right: a page of your own (say, one per person) that shows up as a tab at the top right and is the Summary with only the ticked categories. Drag ☰ to reorder groups and categories, or to move a category into another group. This order is used in the summary and the dropdowns. Renaming keeps existing transactions linked. \"Section break\" leaves a bigger gap before this group on the Summary. \"Archive…\" retires a category from a month you pick and moves it into the ARCHIVE section at the bottom: earlier years still show it in its group, later months are grayed out, and anything still in it then shows red. A formula group (=) is a row that adds and subtracts other groups' totals, each as its row shows it (Income as money received, the others as money spent), so Income − Spending is what you kept. Its result shows its sign: −$X in red is a shortfall."),
     el("div", { class: "row", style: "margin-bottom:10px" }, actions()),
+    pageHead,
     groupsEl,
     el("div", { class: "row", style: "margin-top:10px" }, addGroup, addFormula),
     archiveEl,
     el("div", { class: "row", style: "margin-top:12px" }, actions()),
-  ));
+  ));  pinSummaryHead(); // the page column headers stick under the toolbar
 }
 
 // ---------- settings tab ----------
