@@ -9,7 +9,8 @@
 //     qty:      { XAG: [{ date, qty }], BTC: [{ date, qty }] }  troy ounces of silver / bitcoin held
 //     prices:   { XAG: [{ date, usd }], BTC: [{ date, usd }] }  at most one per day (api.gold-api.com)
 //     classes:  { <holding key>: <subclass id> },             the user's fund → class choices
-//     targets:  { <class id>: percent },                      long-term allocation goal
+//     targets:  { <class id>: percent },                      long-term allocation goal: each class's target is
+//     targetDollars: { <class id>: cents },                   its fixed amount + its percent of the rest (classTargets)
 //     includeHome: false,                                     count home equity in the distribution
 //     contrib:  { <accountId>: <category id> } }              category for an account's contributions
 //   Line: { id, name, kind: "accounts", accounts: [accountId] } | { id, name, kind: "manual" }
@@ -38,6 +39,7 @@ export const emptyNetworth = () => ({
   prices: { XAG: [], BTC: [] },
   classes: {},
   targets: { cash: 10, us: 55, intl: 25, realestate: 5, commodities: 5 },
+  targetDollars: {},
   includeHome: false,
   contrib: {},
 });
@@ -46,7 +48,7 @@ export function normalizeNetworth(doc) {
   const base = emptyNetworth();
   if (!doc || doc.version !== 1) return base;
   const out = { ...base, ...doc };
-  for (const k of ["manual", "classes", "targets", "contrib"]) out[k] = { ...(doc[k] || base[k]) };
+  for (const k of ["manual", "classes", "targets", "targetDollars", "contrib"]) out[k] = { ...(doc[k] || base[k]) };
   out.qty = { XAG: [], BTC: [], ...(doc.qty || {}) };
   out.prices = { XAG: [], BTC: [], ...(doc.prices || {}) };
   out.lines = Array.isArray(doc.lines) ? doc.lines : base.lines;
@@ -313,33 +315,51 @@ export function classTotals(pos) {
 }
 
 /**
- * How to move toward the target allocation.
- *   mode "invest": put `amount` of new money in without selling: the most underweight classes first
- *                  (each topped up toward its target share of the new total), anything left by target %.
- *   mode "rebalance": buy/sell each class to its exact target share of today's total (+ amount).
- * Returns { [classId]: cents to add (negative = sell) }. targets are percents of the classes in CLASSES.
+ * Target value of each class: its fixed dollar amount, plus its percent of what's left after all the
+ * fixed amounts ("$20,000 + 10%"). Percents are scaled so they cover that remainder exactly (they're
+ * normally meant to add up to 100). If the fixed amounts exceed the total, they're scaled down to fit.
+ * totals: { classId: cents } (CLASSES only count). Returns { classId: cents }.
  */
-export function rebalance(totals, targets, amount = 0, mode = "invest") {
+export function classTargets(totals, targets, targetDollars = {}) {
   const ids = CLASSES.map((c) => c.id);
-  const tsum = ids.reduce((a, id) => a + (+targets[id] || 0), 0) || 1;
-  const share = (id) => (+targets[id] || 0) / tsum;
-  const current = ids.reduce((a, id) => a + totals[id], 0);
-  const goal = current + amount;
-  const out = Object.fromEntries(ids.map((id) => [id, 0]));
-  if (mode === "rebalance") {
-    for (const id of ids) out[id] = Math.round(goal * share(id) - totals[id]);
-    return out;
-  }
-  if (amount <= 0) return out;
-  const gaps = ids.map((id) => [id, Math.max(0, goal * share(id) - totals[id])]);
-  const gapSum = gaps.reduce((a, [, g]) => a + g, 0);
-  if (gapSum >= amount) for (const [id, g] of gaps) out[id] = Math.round((amount * g) / gapSum);
-  else {
-    const left = amount - gapSum;
-    for (const [id, g] of gaps) out[id] = Math.round(g + left * share(id));
-  }
-  // rounding: the parts add up to the amount
-  const diff = amount - ids.reduce((a, id) => a + out[id], 0);
-  if (diff) { const big = ids.reduce((a, id) => (out[id] > out[a] ? id : a), ids[0]); out[big] += diff; }
+  const base = ids.reduce((a, id) => a + totals[id], 0);
+  const fixed = ids.reduce((a, id) => a + Math.max(0, +targetDollars[id] || 0), 0);
+  const scale = fixed > base && fixed > 0 ? Math.max(0, base) / fixed : 1;
+  const rest = Math.max(0, base - fixed * scale);
+  const psum = ids.reduce((a, id) => a + Math.max(0, +targets[id] || 0), 0);
+  const out = {};
+  for (const id of ids) out[id] = Math.round(Math.max(0, +targetDollars[id] || 0) * scale + (psum ? (rest * Math.max(0, +targets[id] || 0)) / psum : 0));
   return out;
+}
+
+/** Splits `total` cents across keys in proportion to weights, rounding so the parts add up exactly. */
+function split(total, weights) {
+  const sum = Object.values(weights).reduce((a, b) => a + b, 0);
+  const out = Object.fromEntries(Object.keys(weights).map((k) => [k, 0]));
+  if (!sum || !total) return out;
+  let given = 0;
+  for (const k of Object.keys(weights)) { out[k] = Math.floor((total * weights[k]) / sum); given += out[k]; }
+  // hand out the leftover cents to the largest weights
+  const order = Object.keys(weights).sort((a, b) => weights[b] - weights[a]);
+  for (let i = 0; given < total; i++, given++) out[order[i % order.length]] += 1;
+  return out;
+}
+
+/**
+ * Moving `amount` cents from the classes over their target to the classes under it. Sells add up to
+ * `amount` and so do buys; each class's share is in proportion to how far it is from its target.
+ * Without an amount (null), or with more than is needed, it's the full rebalance ("needed").
+ * Returns { targets, gaps (target − now), needed, amount (what's moved), moves: { classId: cents, − = sell } }.
+ */
+export function transfers(totals, targets, targetDollars = {}, amount = null) {
+  const goal = classTargets(totals, targets, targetDollars);
+  const ids = CLASSES.map((c) => c.id);
+  const gaps = Object.fromEntries(ids.map((id) => [id, goal[id] - totals[id]]));
+  const over = Object.fromEntries(ids.map((id) => [id, Math.max(0, -gaps[id])]));
+  const under = Object.fromEntries(ids.map((id) => [id, Math.max(0, gaps[id])]));
+  const needed = Math.min(Object.values(over).reduce((a, b) => a + b, 0), Object.values(under).reduce((a, b) => a + b, 0));
+  const move = Math.max(0, Math.min(amount == null ? needed : amount, needed));
+  const sells = split(move, over), buys = split(move, under);
+  const moves = Object.fromEntries(ids.map((id) => [id, buys[id] - sells[id]]));
+  return { targets: goal, gaps, needed, amount: move, moves };
 }

@@ -4,7 +4,7 @@ import fs from "node:fs";
 import { runExtractor } from "./helpers/run-extractor.mjs";
 import {
   emptyNetworth, normalizeNetworth, validateNetworth, snapshotsByAccount, effectiveLines, lineValue, series,
-  putDated, positions, classTotals, rebalance, guessSubclass,
+  putDated, positions, classTotals, classTargets, transfers, guessSubclass,
 } from "../extension/src/lib/networth.js";
 
 const fixture = (name) => fs.readFileSync(new URL(`./fixtures/${name}`, import.meta.url), "utf8");
@@ -124,7 +124,7 @@ test("series: one point per change date; long daily histories thin out to weekly
   assert.equal(btc.at(-1), Math.round((50000 + 399) * 100));
 });
 
-test("distribution: holdings by class (unknown funds unclassified, bank balances = cash); rebalance math", () => {
+test("distribution: holdings by class (unknown funds unclassified, bank balances = cash); targets ($ + %) and transfers", () => {
   const nw = emptyNetworth();
   const snaps = snapshotsByAccount(balances);
   const L = effectiveLines(nw, accounts, snaps);
@@ -144,10 +144,19 @@ test("distribution: holdings by class (unknown funds unclassified, bank balances
 
   const totals = { cash: 1000, us: 5000, intl: 1000, realestate: 0, commodities: 0 };
   const targets = { cash: 10, us: 50, intl: 30, realestate: 5, commodities: 5 };
-  const inv = rebalance(totals, targets, 3000, "invest");
-  assert.equal(Object.values(inv).reduce((a, b) => a + b, 0), 3000, "all the new money is placed");
-  assert.equal(inv.us, 0, "nothing into the overweight class");
-  assert.ok(inv.intl > inv.realestate && inv.realestate > 0);
-  const reb = rebalance(totals, targets, 0, "rebalance");
-  assert.deepEqual(reb, { cash: -300, us: -1500, intl: 1100, realestate: 350, commodities: 350 });
+  // full rebalance (no amount): every class to its target exactly
+  const full = transfers(totals, targets);
+  assert.deepEqual(full.moves, { cash: -300, us: -1500, intl: 1100, realestate: 350, commodities: 350 });
+  assert.equal(full.needed, 1800);
+  // a set amount: sells add up to it, buys add up to it, each in proportion to its distance from target
+  const part = transfers(totals, targets, {}, 900);
+  const sells = Object.values(part.moves).filter((v) => v < 0).reduce((a, b) => a - b, 0);
+  const buys = Object.values(part.moves).filter((v) => v > 0).reduce((a, b) => a + b, 0);
+  assert.equal(sells, 900); assert.equal(buys, 900);
+  assert.deepEqual(part.moves, { cash: -150, us: -750, intl: 550, realestate: 175, commodities: 175 });
+  assert.equal(transfers(totals, targets, {}, 99999).amount, 1800, "never more than the full rebalance");
+  // target = fixed $ + % of the rest
+  const tg = classTargets(totals, { cash: 0, us: 60, intl: 40, realestate: 0, commodities: 0 }, { cash: 2000 });
+  assert.deepEqual(tg, { cash: 2000, us: 3000, intl: 2000, realestate: 0, commodities: 0 });
+  assert.deepEqual(classTargets(totals, targets, { cash: 14000 }).cash, 7000, "fixed amounts beyond the total are scaled to fit");
 });

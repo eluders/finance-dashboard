@@ -10,7 +10,7 @@ import { el, fmtMoney, fmtDate } from "../extension/src/lib/ui.js";
 import { parseMoneyInput } from "../extension/src/lib/splits.js";
 import {
   emptyNetworth, snapshotsByAccount, effectiveLines, lineValue, series, putDated, asOf, priceOn, ASSETS,
-  CLASSES, SUBCLASSES, UNCLASSIFIED, subclass, positions, classTotals, rebalance, accountLabel,
+  CLASSES, SUBCLASSES, UNCLASSIFIED, subclass, positions, classTotals, transfers, accountLabel,
 } from "../extension/src/lib/networth.js";
 import { stackedAreaChart } from "./lib/stack-chart.js";
 
@@ -294,7 +294,7 @@ function linesTable(L, vals, rerender) {
 }
 
 // ======================= Distribution =======================
-let calc = { amount: "", mode: "invest" };
+let moveAmount = ""; // "Total to move" (kept while you click around)
 
 export function renderDistribution(body) {
   body.innerHTML = "";
@@ -307,80 +307,95 @@ export function renderDistribution(body) {
   const total = Object.values(totals).reduce((a, b) => a + b, 0);
   const pct = (c) => (total ? (c / total) * 100 : 0);
   const tsum = CLASSES.reduce((a, c) => a + (+nw.targets[c.id] || 0), 0);
+  const tdollars = nw.targetDollars || {};
+  const fixedSum = CLASSES.reduce((a, c) => a + (+tdollars[c.id] || 0), 0);
 
   const incl = el("input", { type: "checkbox" });
   incl.checked = !!nw.includeHome;
   incl.onchange = () => { const next = structuredClone(nw); next.includeHome = incl.checked; commit(next); rerender(); };
   const homeLine = L.find((l) => l.kind === "home");
   const homeV = homeLine ? lineValue(homeLine, d, nw, snaps).cents : null;
+  const plan = (amount) => transfers(totals, nw.targets, tdollars, amount);
+  const full = plan(null);
 
-  // ---- allocation: each class, current vs target ----
+  // where each class is held today (for the buy/sell hints)
+  const holds = (cls) => pos.filter((p) => subclass(p.sub)?.cls === cls && p.cents > 0).sort((a, b) => b.cents - a.cents).slice(0, 3)
+    .map((p) => { const line = L.find((l) => l.id === p.lineId)?.name || ""; return p.fixed || p.key.startsWith("ACCOUNT:") ? line : `${p.symbol || p.name} (${line})`; }).join(", ");
+
+  // ---- the total to move: sells add up to it, and so do buys ----
+  const amt = el("input", { class: "nw-input", inputmode: "decimal", value: moveAmount, placeholder: full.needed ? dollars(full.needed).replace("$", "") : "0", "aria-label": "Total to move" });
+  const moveNote = el("span", { class: "muted" });
+  const moveCells = {};
+
+  // ---- allocation: each class, current vs target ($ + %), and what to sell / buy ----
   const classRows = CLASSES.map((c) => {
     const cur = pct(totals[c.id]);
     const target = +nw.targets[c.id] || 0;
-    const gap = Math.round((total * target) / 100 - totals[c.id]);
-    const t = el("input", { class: "nw-input pct", inputmode: "decimal", value: String(target), "aria-label": `${c.name} target %` });
-    t.onchange = () => {
-      const n = Number(t.value);
-      if (!(n >= 0 && n <= 100)) { t.value = String(target); return; }
-      const next = structuredClone(nw); next.targets[c.id] = n; commit(next); rerender();
+    const tCents = full.targets[c.id];
+    const tPct = total ? (tCents / total) * 100 : 0;
+    const save = (patch) => { const next = structuredClone(nw); next.targetDollars ||= {}; patch(next); commit(next); rerender(); };
+    const tp = el("input", { class: "nw-input pct", inputmode: "decimal", value: String(target), "aria-label": `${c.name} target %` });
+    tp.onchange = () => {
+      const n = Number(tp.value || 0);
+      if (!(n >= 0 && n <= 100)) { tp.value = String(target); return; }
+      save((next) => { next.targets[c.id] = n; });
     };
-    const bar = el("div", { class: "alloc-bar", title: `${cur.toFixed(1)}% now, target ${target}%` },
+    const fixed = +tdollars[c.id] || 0;
+    const td = el("input", { class: "nw-input dollars", inputmode: "decimal", value: fixed ? String(fixed / 100) : "", placeholder: "0", "aria-label": `${c.name} target $` });
+    td.onchange = () => {
+      const cents = td.value.trim() ? parseMoneyInput(td.value) : 0;
+      if (cents == null) { td.value = fixed ? String(fixed / 100) : ""; ctx.setStatus(`"${td.value}" isn't an amount.`, "bad"); return; }
+      save((next) => { if (cents) next.targetDollars[c.id] = cents; else delete next.targetDollars[c.id]; });
+    };
+    const bar = el("div", { class: "alloc-bar", title: `${cur.toFixed(1)}% now, target ${tPct.toFixed(1)}%` },
       el("div", { class: "alloc-fill", style: `width:${Math.min(100, cur)}%;background:${CLASS_COLORS[c.id]}` }),
-      el("div", { class: "alloc-target", style: `left:${Math.min(100, target)}%` }));
+      el("div", { class: "alloc-target", style: `left:${Math.min(100, tPct)}%` }));
+    moveCells[c.id] = el("td", { class: "num move-cell", title: `Held in: ${holds(c.id) || "nothing yet"}` });
     return el("tr", {},
       el("td", {}, el("span", { class: "sc-swatch", style: `background:${CLASS_COLORS[c.id]}` }), c.name),
       el("td", { class: "num" }, dollars(totals[c.id])),
       el("td", { class: "num" }, `${cur.toFixed(1)}%`),
       el("td", { class: "alloc-cell" }, bar),
-      el("td", { class: "num" }, t, "%"),
-      el("td", { class: `num ${Math.abs(gap) < total * 0.005 ? "muted" : gap > 0 ? "" : "muted"}` }, Math.abs(gap) < total * 0.005 ? "on target" : gap > 0 ? `${dollars(gap)} under` : `${dollars(-gap)} over`));
+      el("td", { class: "num target-cell" },
+        el("span", { class: "target-inputs" }, "$", td, " + ", tp, "%"),
+        el("div", { class: "muted target-val" }, `= ${dollars(tCents)} (${tPct.toFixed(1)}%)`)),
+      moveCells[c.id]);
   });
   if (totals[UNCLASSIFIED]) classRows.push(el("tr", { class: "unclassified" },
     el("td", {}, el("span", { class: "sc-swatch", style: `background:${CLASS_COLORS[UNCLASSIFIED]}` }), "Unclassified"),
     el("td", { class: "num" }, dollars(totals[UNCLASSIFIED])), el("td", { class: "num" }, `${pct(totals[UNCLASSIFIED]).toFixed(1)}%`),
-    el("td", { colspan: 3, class: "muted" }, "Pick a class for these funds under Funds below.")));
+    el("td", { colspan: 3, class: "muted" }, "Not counted toward the targets: pick a class for these funds under Funds below.")));
+
+  /** Fills the Sell / buy column for the amount typed (blank = the full rebalance). */
+  const drawMoves = () => {
+    const raw = moveAmount.trim();
+    const cents = raw ? parseMoneyInput(raw) : null;
+    if (raw && cents == null) { moveNote.textContent = "That isn't an amount."; moveNote.className = "bad"; return; }
+    const p = plan(cents);
+    for (const c of CLASSES) {
+      const m = p.moves[c.id], td = moveCells[c.id];
+      td.textContent = m ? `${m > 0 ? "Buy" : "Sell"} ${dollars(Math.abs(m))}` : "—";
+      td.className = `num move-cell ${m > 0 ? "good" : m < 0 ? "bad" : "muted"}`;
+    }
+    moveNote.className = "muted";
+    moveNote.textContent = !p.needed ? "Everything is on target."
+      : cents == null ? `Blank = a full rebalance: ${dollars(p.needed)} moves.`
+      : cents > p.needed ? `Only ${dollars(p.needed)} needs to move to reach the target; showing that.`
+      : `${dollars(p.amount)} sold, ${dollars(p.amount)} bought, each in proportion to how far it is from its target.`;
+  };
+  amt.oninput = () => { moveAmount = amt.value; drawMoves(); };
+  drawMoves();
+
   body.append(el("div", { class: "card" },
     el("div", { class: "row", style: "justify-content:space-between" },
       el("div", {}, el("div", { class: "muted" }, "Distributed"), el("div", { class: "nw-total" }, dollars(total))),
       el("label", { class: "row", style: "margin:0", title: "Your home is usually left out of an investment allocation" }, incl, `Include home equity${homeV != null ? ` (${dollars(homeV)})` : ""}`)),
+    el("div", { class: "row move-row" }, el("span", {}, "Total to move $"), amt, moveNote),
     el("table", { class: "nw-table alloc" },
-      el("thead", {}, el("tr", {}, el("th", {}, "Class"), el("th", { class: "num" }, "Value"), el("th", { class: "num" }, "Now"), el("th", {}, "Now vs target"), el("th", { class: "num" }, "Target"), el("th", { class: "num" }, "To reach target"))),
+      el("thead", {}, el("tr", {}, el("th", {}, "Class"), el("th", { class: "num" }, "Value"), el("th", { class: "num" }, "Now"), el("th", {}, "Now vs target"),
+        el("th", { class: "num", title: "A fixed dollar amount, plus a percent of what's left after all the fixed amounts" }, "Target ($ + % of the rest)"), el("th", { class: "num" }, "Sell / buy"))),
       el("tbody", {}, classRows)),
-    tsum !== 100 ? el("div", { class: "warn", style: "margin-top:6px" }, `Targets add up to ${tsum}%, not 100%. The calculator scales them to 100%.`) : null));
-
-  // ---- calculator ----
-  const amt = el("input", { class: "nw-input", inputmode: "decimal", value: calc.amount, placeholder: "0", "aria-label": "Amount to invest" });
-  const mode = el("select", { "aria-label": "How" }, el("option", { value: "invest" }, "Add new money only (no selling)"), el("option", { value: "rebalance" }, "Rebalance everything (buy and sell)"));
-  mode.value = calc.mode;
-  const out = el("div");
-  const drawCalc = () => {
-    const cents = calc.amount ? parseMoneyInput(calc.amount) : 0;
-    if (cents == null) { out.replaceChildren(el("div", { class: "bad" }, "That isn't an amount.")); return; }
-    const moves = rebalance(totals, nw.targets, cents, calc.mode);
-    const after = total + cents;
-    out.replaceChildren(el("table", { class: "nw-table" },
-      el("thead", {}, el("tr", {}, el("th", {}, "Class"), el("th", { class: "num" }, calc.mode === "invest" ? "Put in" : "Buy / sell"), el("th", { class: "num" }, "After"), el("th", { class: "num" }, "Target"), el("th", {}, "Where you already hold it"))),
-      el("tbody", {}, CLASSES.map((c) => {
-        const m = moves[c.id];
-        const holds = pos.filter((p) => subclass(p.sub)?.cls === c.id && p.cents > 0).sort((a, b) => b.cents - a.cents).slice(0, 3)
-          .map((p) => { const line = L.find((l) => l.id === p.lineId)?.name || ""; return p.fixed || p.key.startsWith("ACCOUNT:") ? line : `${p.symbol || p.name} (${line})`; }).join(", ");
-        return el("tr", {},
-          el("td", {}, el("span", { class: "sc-swatch", style: `background:${CLASS_COLORS[c.id]}` }), c.name),
-          el("td", { class: `num ${m > 0 ? "good" : m < 0 ? "bad" : "muted"}` }, m ? `${m > 0 ? "+" : "−"}${dollars(Math.abs(m))}` : "—"),
-          el("td", { class: "num" }, after ? `${(((totals[c.id] + m) / after) * 100).toFixed(1)}%` : ""),
-          el("td", { class: "num muted" }, `${((+nw.targets[c.id] || 0) * 100 / (tsum || 1)).toFixed(1)}%`),
-          el("td", { class: "muted" }, holds || "—"));
-      }))));
-  };
-  amt.oninput = () => { calc.amount = amt.value; drawCalc(); };
-  mode.onchange = () => { calc.mode = mode.value; drawCalc(); };
-  drawCalc();
-  body.append(el("div", { class: "card" },
-    el("h2", { style: "margin:0 0 6px" }, "Move toward the target"),
-    el("div", { class: "row" }, el("span", {}, "Amount to invest $"), amt, mode),
-    el("div", { class: "muted", style: "margin:4px 0 8px" }, "New money goes to the classes furthest below their target first. Rebalancing moves today's money to the exact targets (mind taxes outside retirement accounts)."),
-    out));
+    tsum !== 100 ? el("div", { class: "warn", style: "margin-top:6px" }, `Target percents add up to ${tsum}%, not 100%; they're scaled to cover ${fixedSum ? "what's left after the fixed amounts" : "the total"}.`) : null));
 
   // ---- matrix: classes × lines ----
   const cols = L.filter((l) => pos.some((p) => p.lineId === l.id));

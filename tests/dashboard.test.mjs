@@ -1186,10 +1186,19 @@ test("Distribution: classes vs target, unknown funds to classify, calculator pla
   await settle();
   assert.equal(outboxNow().networth.doc.classes.ZZZZ, "intl_total");
   assert.ok(!$$("#distributionBody table.alloc tbody tr").some((r) => r.classList.contains("unclassified")));
-  const amt = $('#distributionBody input[aria-label="Amount to invest"]');
+  // the Sell / buy column: blank = full rebalance; a set amount splits sells and buys so each adds up to it
+  const moves = () => $$("#distributionBody table.alloc td.move-cell").map((td) => td.textContent);
+  const sumOf = (word) => moves().filter((t) => t.startsWith(word)).reduce((x, t) => x + Number(t.replace(/[^0-9]/g, "")), 0);
+  assert.ok(moves().some((t) => t.startsWith("Sell")) && moves().some((t) => t.startsWith("Buy")), moves().join(" | "));
+  assert.equal($("#distributionBody").textContent.includes("Move toward the target"), false, "no separate calculator card");
+  const amt = $('#distributionBody input[aria-label="Total to move"]');
   amt.value = "1000"; fire(amt, "input");
-  const puts = $$("#distributionBody .card:nth-of-type(2) table tbody tr td:nth-child(2)").map((td) => td.textContent).filter((t) => t.startsWith("+"));
-  const sum = puts.reduce((a, t) => a + Number(t.replace(/[^0-9]/g, "")), 0);
-  assert.ok(sum >= 998 && sum <= 1002, `about $1,000 placed: ${puts.join(", ")}`);
+  assert.ok(Math.abs(sumOf("Sell") - 1000) <= 2 && Math.abs(sumOf("Buy") - 1000) <= 2, `sells and buys each about $1,000: ${moves().join(" | ")}`);
+  // a fixed dollar target on top of the percent
+  const cashDollars = $('#distributionBody input[aria-label="Cash & bonds target $"]');
+  cashDollars.value = "500"; fire(cashDollars, "change");
+  await settle();
+  assert.equal(outboxNow().networth.doc.targetDollars.cash, 50000);
+  assert.match($$("#distributionBody table.alloc tbody tr")[0].querySelector(".target-val").textContent, /^= \$/);
   assert.ok($("#distributionBody table.matrix"), "holdings matrix");
 });
