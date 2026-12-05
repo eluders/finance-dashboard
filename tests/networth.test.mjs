@@ -4,7 +4,7 @@ import fs from "node:fs";
 import { runExtractor } from "./helpers/run-extractor.mjs";
 import {
   emptyNetworth, normalizeNetworth, validateNetworth, snapshotsByAccount, effectiveLines, lineValue, series,
-  putDated, positions, classTotals, classTargets, transfers, guessSubclass,
+  putDated, positions, classTotals, classTargets, transfers, deriveSubTargets, guessSubclass,
 } from "../extension/src/lib/networth.js";
 
 const fixture = (name) => fs.readFileSync(new URL(`./fixtures/${name}`, import.meta.url), "utf8");
@@ -159,4 +159,12 @@ test("distribution: holdings by class (unknown funds unclassified, bank balances
   const tg = classTargets(totals, { cash: 0, us: 60, intl: 40, realestate: 0, commodities: 0 }, { cash: 2000 });
   assert.deepEqual(tg, { cash: 2000, us: 3000, intl: 2000, realestate: 0, commodities: 0 });
   assert.deepEqual(classTargets(totals, targets, { cash: 14000 }).cash, 7000, "fixed amounts beyond the total are scaled to fit");
+
+  // per-type targets start from the per-class ones, shared by what each type holds today
+  const nw2 = { targets: { us: 60, intl: 40 }, targetDollars: { us: 30000 } };
+  const ids = ["us_total", "us_sp500", "us_mid", "intl_total", "intl_dev"];
+  const dt = deriveSubTargets(nw2, { us_total: 300, us_sp500: 100, us_mid: 0, intl_total: 0, intl_dev: 0 }, ids);
+  assert.deepEqual(dt.pcts, { us_total: 45, us_sp500: 15, us_mid: 0, intl_total: 40, intl_dev: 0 }, "nothing held: all to the class's first type");
+  assert.deepEqual(dt.dollars, { us_total: 22500, us_sp500: 7500 });
+  assert.deepEqual(transfers({ a: 0, b: 100 }, { a: 50, b: 50 }, {}, null, ["a", "b"]).moves, { a: 50, b: -50 }, "works on any ids");
 });

@@ -11,6 +11,9 @@
 //     classes:  { <holding key>: <subclass id> },             the user's fund → class choices
 //     targets:  { <class id>: percent },                      long-term allocation goal: each class's target is
 //     targetDollars: { <class id>: cents },                   its fixed amount + its percent of the rest (classTargets)
+//     subTargets / subTargetDollars: { <subclass id>: … }     the same per type (S&P 500, Bonds, …): what the
+//                                                             Distribution tab uses; null until first edited, when
+//                                                             they're derived from the class targets (deriveSubTargets)
 //     includeHome: false,                                     count home equity in the distribution
 //     contrib:  { <accountId>: <category id> } }              category for an account's contributions
 //   Line: { id, name, kind: "accounts", accounts: [accountId] } | { id, name, kind: "manual" }
@@ -40,6 +43,8 @@ export const emptyNetworth = () => ({
   classes: {},
   targets: { cash: 10, us: 55, intl: 25, realestate: 5, commodities: 5 },
   targetDollars: {},
+  subTargets: null,
+  subTargetDollars: null,
   includeHome: false,
   contrib: {},
 });
@@ -53,6 +58,8 @@ export function normalizeNetworth(doc) {
   out.prices = { XAG: [], BTC: [], ...(doc.prices || {}) };
   out.lines = Array.isArray(doc.lines) ? doc.lines : base.lines;
   out.excluded = Array.isArray(doc.excluded) ? doc.excluded : [];
+  out.subTargets = doc.subTargets && typeof doc.subTargets === "object" ? { ...doc.subTargets } : null;
+  out.subTargetDollars = doc.subTargetDollars && typeof doc.subTargetDollars === "object" ? { ...doc.subTargetDollars } : null;
   out.home = Array.isArray(doc.home) ? doc.home : [];
   return out;
 }
@@ -320,8 +327,7 @@ export function classTotals(pos) {
  * normally meant to add up to 100). If the fixed amounts exceed the total, they're scaled down to fit.
  * totals: { classId: cents } (CLASSES only count). Returns { classId: cents }.
  */
-export function classTargets(totals, targets, targetDollars = {}) {
-  const ids = CLASSES.map((c) => c.id);
+export function classTargets(totals, targets, targetDollars = {}, ids = CLASSES.map((c) => c.id)) {
   const base = ids.reduce((a, id) => a + totals[id], 0);
   const fixed = ids.reduce((a, id) => a + Math.max(0, +targetDollars[id] || 0), 0);
   const scale = fixed > base && fixed > 0 ? Math.max(0, base) / fixed : 1;
@@ -351,9 +357,8 @@ function split(total, weights) {
  * Without an amount (null), or with more than is needed, it's the full rebalance ("needed").
  * Returns { targets, gaps (target − now), needed, amount (what's moved), moves: { classId: cents, − = sell } }.
  */
-export function transfers(totals, targets, targetDollars = {}, amount = null) {
-  const goal = classTargets(totals, targets, targetDollars);
-  const ids = CLASSES.map((c) => c.id);
+export function transfers(totals, targets, targetDollars = {}, amount = null, ids = CLASSES.map((c) => c.id)) {
+  const goal = classTargets(totals, targets, targetDollars, ids);
   const gaps = Object.fromEntries(ids.map((id) => [id, goal[id] - totals[id]]));
   const over = Object.fromEntries(ids.map((id) => [id, Math.max(0, -gaps[id])]));
   const under = Object.fromEntries(ids.map((id) => [id, Math.max(0, gaps[id])]));
@@ -362,4 +367,34 @@ export function transfers(totals, targets, targetDollars = {}, amount = null) {
   const sells = split(move, over), buys = split(move, under);
   const moves = Object.fromEntries(ids.map((id) => [id, buys[id] - sells[id]]));
   return { targets: goal, gaps, needed, amount: move, moves };
+}
+
+/** Totals per subclass id (plus "unclassified"). */
+export function subTotals(pos) {
+  const t = Object.fromEntries([...SUBCLASSES.map((s) => [s.id, 0]), [UNCLASSIFIED, 0]]);
+  for (const p of pos) t[subclass(p.sub) ? p.sub : UNCLASSIFIED] += p.cents;
+  return t;
+}
+
+/**
+ * Per-type targets from the older per-class ones: each class's percent (and fixed $) is shared among its
+ * types in proportion to what's in them today (all of it to the class's first type if it holds nothing).
+ * ids: the types shown. Returns { pcts, dollars }.
+ */
+export function deriveSubTargets(nw, totalsBySub, ids) {
+  const pcts = {}, dollars = {};
+  for (const c of CLASSES) {
+    const subs = SUBCLASSES.filter((x) => x.cls === c.id && ids.includes(x.id));
+    if (!subs.length) continue;
+    const w = subs.map((x) => Math.max(0, totalsBySub[x.id] || 0));
+    const sum = w.reduce((a, b) => a + b, 0);
+    const share = (i) => (sum ? w[i] / sum : i === 0 ? 1 : 0);
+    const P = +nw.targets?.[c.id] || 0, D = +nw.targetDollars?.[c.id] || 0;
+    subs.forEach((x, i) => {
+      pcts[x.id] = Math.round(P * share(i) * 10) / 10;
+      const dv = Math.round(D * share(i));
+      if (dv) dollars[x.id] = dv;
+    });
+  }
+  return { pcts, dollars };
 }

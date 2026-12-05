@@ -1187,7 +1187,12 @@ test("Distribution: classes vs target, unknown funds to classify, calculator pla
   assert.equal(outboxNow().networth.doc.classes.ZZZZ, "intl_total");
   assert.ok(!$$("#distributionBody table.alloc tbody tr").some((r) => r.classList.contains("unclassified")));
   // the Sell / buy column: blank = full rebalance; a set amount splits sells and buys so each adds up to it
-  const moves = () => $$("#distributionBody table.alloc td.move-cell").map((td) => td.textContent);
+  // category rows are sums: bars and target boxes only on the type rows (S&P 500, Bonds, …), which always show
+  const typeRow = (name) => $$("#distributionBody table.alloc tr.dist-sub").find((r) => r.querySelector("td").textContent === name);
+  assert.ok(typeRow("S&P 500") && typeRow("Bonds") && typeRow("Emerging markets"), "every type has a row, even empty ones");
+  assert.ok(typeRow("S&P 500").querySelector(".alloc-bar") && typeRow("S&P 500").querySelector('input[aria-label="S&P 500 target %"]'));
+  assert.equal($$("#distributionBody tr.dist-class .alloc-bar").length, 0, "no bars on category rows");
+  const moves = () => $$("#distributionBody table.alloc tr.dist-sub td.move-cell").map((td) => td.textContent);
   const sumOf = (word) => moves().filter((t) => t.startsWith(word)).reduce((x, t) => x + Number(t.replace(/[^0-9]/g, "")), 0);
   assert.ok(moves().some((t) => t.startsWith("Sell")) && moves().some((t) => t.startsWith("Buy")), moves().join(" | "));
   assert.equal($("#distributionBody").textContent.includes("Move toward the target"), false, "no separate calculator card");
@@ -1195,10 +1200,21 @@ test("Distribution: classes vs target, unknown funds to classify, calculator pla
   amt.value = "1000"; fire(amt, "input");
   assert.ok(Math.abs(sumOf("Sell") - 1000) <= 2 && Math.abs(sumOf("Buy") - 1000) <= 2, `sells and buys each about $1,000: ${moves().join(" | ")}`);
   // a fixed dollar target on top of the percent
-  const cashDollars = $('#distributionBody input[aria-label="Cash & bonds target $"]');
+  const cashDollars = $('#distributionBody input[aria-label="Cash target $"]');
   cashDollars.value = "500"; fire(cashDollars, "change");
   await settle();
-  assert.equal(outboxNow().networth.doc.targetDollars.cash, 50000);
-  assert.match($$("#distributionBody table.alloc tbody tr")[0].querySelector(".target-val").textContent, /^= \$/);
-  assert.ok($("#distributionBody table.matrix"), "holdings matrix");
+  const saved = outboxNow().networth.doc;
+  assert.equal(saved.subTargetDollars.cash, 50000);
+  assert.ok(Object.keys(saved.subTargets).includes("us_sp500"), "the first edit keeps every type's target");
+  assert.match(typeRow("Cash").querySelector(".target-val").textContent, /^= \$/);
+
+  // one table, two views: the toggle switches to where each type is held
+  assert.equal($("#distributionBody table.matrix"), null);
+  [...$$("#distributionBody .seg-btn")].find((b) => b.textContent === "Holdings").click();
+  assert.ok($("#distributionBody table.matrix"), "holdings view");
+  assert.ok($$("#distributionBody table.matrix td.mx-sub").some((td) => td.textContent === "Bonds"), "type rows always show");
+  assert.equal(localStorage.getItem("fd:distView"), "holdings", "remembered");
+  [...$$("#distributionBody .seg-btn")].find((b) => b.textContent === "Distribution").click();
+  // the funds list is collapsed until opened
+  assert.equal($("#distributionBody details.funds").open, false);
 });

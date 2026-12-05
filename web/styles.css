@@ -416,3 +416,11 @@ table.summary.compact th.cur-month { color: var(--fg); }
 .target-val { font-size: 11px; margin-top: 2px; }
 .move-row { margin: 10px 0 2px; }
 .move-cell { white-space: nowrap; font-weight: 600; }
+
+/* Distribution: category rows are sums, type rows carry the bars and targets */
+table.alloc tr.dist-class td { font-weight: 600; background: #fafbfc; border-top: 1px solid var(--line); }
+table.alloc tr.dist-sub td.mx-sub { padding-left: 26px; }
+table.alloc tr.dist-sub.empty td { color: var(--faint); }
+.table-scroll { overflow-x: auto; margin-top: 8px; }
+details.funds > summary { cursor: pointer; padding: 2px 0; }
+details.funds[open] > summary { margin-bottom: 6px; }
