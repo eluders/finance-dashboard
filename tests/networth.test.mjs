@@ -4,7 +4,8 @@ import fs from "node:fs";
 import { runExtractor } from "./helpers/run-extractor.mjs";
 import {
   emptyNetworth, normalizeNetworth, validateNetworth, snapshotsByAccount, effectiveLines, lineValue, series,
-  putDated, positions, classTotals, classTargets, transfers, deriveSubTargets, guessSubclass,
+  putDated, positions, guessSubclass, defaultAlloc, allocModel, validateAlloc, fitPcts, pushPct, insertPct, removePct,
+  levelTargets, rebalance, fundHistory,
 } from "../extension/src/lib/networth.js";
 
 const fixture = (name) => fs.readFileSync(new URL(`./fixtures/${name}`, import.meta.url), "utf8");
@@ -124,8 +125,9 @@ test("series: one point per change date; long daily histories thin out to weekly
   assert.equal(btc.at(-1), Math.round((50000 + 399) * 100));
 });
 
-test("distribution: holdings by class (unknown funds unclassified, bank balances = cash); targets ($ + %) and transfers", () => {
+test("distribution: positions (unknown funds unclassified, bank balances = cash, home equity is a fund); the starting setup", () => {
   const nw = emptyNetworth();
+  nw.home = [{ date: "2026-10-01", valueCents: 50000000, debtCents: 40000000 }];
   const snaps = snapshotsByAccount(balances);
   const L = effectiveLines(nw, accounts, snaps);
   const pos = positions(L, nw, snaps, "2026-12-01");
@@ -135,36 +137,96 @@ test("distribution: holdings by class (unknown funds unclassified, bank balances
     ["FXAIX", "us_sp500", 700000],
     ["ZZZZ", "unclassified", 250000],
     ["CASH", "cash", 50000], // balance − holdings = uninvested cash
+    ["HOME", "home", 10000000],
   ]);
-  nw.classes.ZZZZ = "intl_total";
-  const t = classTotals(positions(L, nw, snaps, "2026-12-01"));
-  assert.deepEqual(t, { cash: 550000, us: 700000, intl: 250000, realestate: 0, commodities: 0, unclassified: 0 });
   assert.equal(guessSubclass({ symbol: "VTMGX" }), "intl_dev");
   assert.equal(guessSubclass({ name: "Vanguard Diversified Equity Inv" }), "us_total");
 
-  const totals = { cash: 1000, us: 5000, intl: 1000, realestate: 0, commodities: 0 };
-  const targets = { cash: 10, us: 50, intl: 30, realestate: 5, commodities: 5 };
-  // full rebalance (no amount): every class to its target exactly
-  const full = transfers(totals, targets);
-  assert.deepEqual(full.moves, { cash: -300, us: -1500, intl: 1100, realestate: 350, commodities: 350 });
-  assert.equal(full.needed, 1800);
-  // a set amount: sells add up to it, buys add up to it, each in proportion to its distance from target
-  const part = transfers(totals, targets, {}, 900);
-  const sells = Object.values(part.moves).filter((v) => v < 0).reduce((a, b) => a - b, 0);
-  const buys = Object.values(part.moves).filter((v) => v > 0).reduce((a, b) => a + b, 0);
-  assert.equal(sells, 900); assert.equal(buys, 900);
-  assert.deepEqual(part.moves, { cash: -150, us: -750, intl: 550, realestate: 175, commodities: 175 });
-  assert.equal(transfers(totals, targets, {}, 99999).amount, 1800, "never more than the full rebalance");
-  // target = fixed $ + % of the rest
-  const tg = classTargets(totals, { cash: 0, us: 60, intl: 40, realestate: 0, commodities: 0 }, { cash: 2000 });
-  assert.deepEqual(tg, { cash: 2000, us: 3000, intl: 2000, realestate: 0, commodities: 0 });
-  assert.deepEqual(classTargets(totals, targets, { cash: 14000 }).cash, 7000, "fixed amounts beyond the total are scaled to fit");
+  // before the first edit: the built-in categories and types, known funds placed, home equity left out
+  const a = defaultAlloc(nw, pos);
+  validateAlloc(a);
+  assert.deepEqual(a.groups.map((g) => [g.id, g.pct]), [["cash", 10], ["us", 55], ["intl", 25], ["realestate", 5], ["commodities", 5]]);
+  const type = (id) => a.groups.flatMap((g) => g.types).find((t) => t.id === id);
+  assert.deepEqual(type("cash").funds, ["ACCOUNT:wf-chk", "ACCOUNT:wf-card", "CASH"]);
+  assert.deepEqual(type("us_sp500").funds, ["FXAIX"]);
+  assert.equal(type("us_sp500").pct, 100, "the only US type holding anything gets the category's whole target");
+  assert.deepEqual(type("home").funds, ["HOME"]);
+  assert.equal(type("home").off, true, "home equity is in Real estate, left out");
+  for (const g of a.groups) assert.equal(g.types.filter((t) => t.mode === "pct").reduce((s, t) => s + t.pct, 0), 100, `${g.name} types add up to 100`);
 
-  // per-type targets start from the per-class ones, shared by what each type holds today
-  const nw2 = { targets: { us: 60, intl: 40 }, targetDollars: { us: 30000 } };
-  const ids = ["us_total", "us_sp500", "us_mid", "intl_total", "intl_dev"];
-  const dt = deriveSubTargets(nw2, { us_total: 300, us_sp500: 100, us_mid: 0, intl_total: 0, intl_dev: 0 }, ids);
-  assert.deepEqual(dt.pcts, { us_total: 45, us_sp500: 15, us_mid: 0, intl_total: 40, intl_dev: 0 }, "nothing held: all to the class's first type");
-  assert.deepEqual(dt.dollars, { us_total: 22500, us_sp500: 7500 });
-  assert.deepEqual(transfers({ a: 0, b: 100 }, { a: 50, b: 50 }, {}, null, ["a", "b"]).moves, { a: 50, b: -50 }, "works on any ids");
+  const m = allocModel(a, pos);
+  assert.deepEqual(m.other.funds, ["ZZZZ"], "unknown funds are in Other");
+  assert.equal(m.total, 500000 + 700000 + 50000 + 250000, "home left out; Other counts");
+  assert.equal(m.groups.find((x) => x.g.id === "realestate").value, 0);
+  // per-type targets kept from an earlier version
+  const b = defaultAlloc({ ...nw, subTargets: { cash: 20, bonds: 0, us_total: 30, us_sp500: 30, intl_total: 20 }, subTargetDollars: { bonds: 500000 } }, pos);
+  assert.deepEqual(b.groups.map((g) => g.pct), [20, 60, 20, 0, 0]);
+  const bonds = b.groups[0].types.find((t) => t.id === "bonds");
+  assert.deepEqual([bonds.mode, bonds.usd], ["usd", 500000], "a fixed amount with no percent stays a fixed amount");
+  assert.deepEqual(b.groups[1].types.map((t) => t.pct), [50, 50, 0, 0, 0]);
+});
+
+test("stacked sliders: 5% steps that always add up to 100; pushing; adding and removing keep the ratios", () => {
+  assert.deepEqual(fitPcts([1, 1, 1]), [35, 35, 30]);
+  assert.deepEqual(fitPcts([0, 0]), [50, 50], "all zero: equal shares");
+  assert.deepEqual(fitPcts([20, 60]), [25, 75]);
+  assert.deepEqual(fitPcts([10, 30], 95), [25, 70]);
+  // slider i is the end of band i; moving it pushes the sliders it passes
+  assert.deepEqual(pushPct([20, 30, 50], 0, 35), [35, 15, 50]);
+  assert.deepEqual(pushPct([20, 30, 50], 0, 62), [60, 0, 40], "snapped to 5%; pushes the next slider along");
+  assert.deepEqual(pushPct([20, 30, 50], 1, 10), [10, 0, 90], "pushes the one before it back");
+  assert.deepEqual(pushPct([20, 30, 50], 1, 120), [20, 80, 0], "never past 100");
+  assert.deepEqual(pushPct([20, 30, 50], 2, 10), [20, 30, 50], "the last band has no slider");
+  assert.deepEqual(insertPct([40, 60], 1), [40, 5, 55], "a new one comes in at 5%; the rest make room");
+  assert.deepEqual(insertPct([], 0), [100]);
+  assert.deepEqual(removePct([40, 30, 30], 0), [50, 50]);
+  assert.deepEqual(removePct([60, 20, 20], 1), [75, 25], "the rest keep their ratios, in 5% steps");
+});
+
+test("targets: a category's percent of the total, a type's of its category, fixed amounts first; Sell / buy", () => {
+  const a = { groups: [
+    { id: "c", name: "Cash", mode: "usd", pct: 0, usd: 100000, types: [{ id: "cash", name: "Cash", mode: "pct", pct: 100, usd: null, funds: ["BANK"] }] },
+    { id: "s", name: "Stocks", mode: "pct", pct: 75, usd: null, types: [
+      { id: "us", name: "US", mode: "pct", pct: 60, usd: null, funds: ["VTI"] },
+      { id: "intl", name: "Intl", mode: "pct", pct: 40, usd: null, funds: ["VXUS"] },
+    ] },
+    { id: "r", name: "Real estate", mode: "pct", pct: 25, usd: null, types: [
+      { id: "home", name: "Home", mode: "pct", pct: 50, usd: null, funds: ["HOME"], off: true },
+      { id: "reit", name: "REITs", mode: "pct", pct: 50, usd: null, funds: [] },
+    ] },
+  ] };
+  const pos = [{ key: "BANK", cents: 300000 }, { key: "VTI", cents: 600000 }, { key: "VXUS", cents: 100000 }, { key: "HOME", cents: 9999900 }, { key: "ODD", cents: 100000 }];
+  const m = allocModel(a, pos);
+  assert.equal(m.total, 1100000, "home is off; Other (ODD) counts");
+  const [c, s, r] = m.groups;
+  assert.equal(c.target, 100000, "fixed amount");
+  assert.equal(s.target, 750000, "75% of the $10,000 left");
+  assert.equal(r.target, 250000);
+  assert.deepEqual(s.types.map((y) => y.target), [450000, 300000]);
+  assert.deepEqual(r.types.map((y) => [y.on, y.target]), [[false, 0], [true, 250000]], "an off type has no target; the rest share the category's");
+  assert.deepEqual(m.other, { funds: ["ODD"], value: 100000, on: true, target: 0 });
+  assert.deepEqual(levelTargets([{ mode: "usd", usd: 900 }, { mode: "pct", pct: 100 }], 600), [600, 0], "fixed amounts beyond the total are scaled to fit");
+
+  const values = { cash: 300000, us: 600000, intl: 100000, reit: 0, __other: 100000 };
+  const goals = { cash: 100000, us: 450000, intl: 300000, reit: 250000, __other: 0 };
+  const full = rebalance(values, goals);
+  assert.deepEqual(full.moves, { cash: -200000, us: -150000, intl: 200000, reit: 250000, __other: -100000 });
+  assert.equal(full.needed, 450000);
+  const part = rebalance(values, goals, 90000);
+  const sum = (sign) => Object.values(part.moves).filter((v) => v * sign > 0).reduce((x, v) => x + Math.abs(v), 0);
+  assert.equal(sum(-1), 90000); assert.equal(sum(1), 90000);
+  assert.deepEqual(part.moves, { cash: -40000, us: -30000, intl: 40000, reit: 50000, __other: -20000 }, "each in proportion to its distance from target");
+  assert.equal(rebalance(values, goals, 9999999).amount, 450000, "never more than the full rebalance");
+  assert.throws(() => validateAlloc({ groups: [{ ...a.groups[0], types: [{ ...a.groups[0].types[0] }, { ...a.groups[0].types[0], id: "x" }] }] }), /two types/);
+});
+
+test("fund history: every saved value per account and fund, newest first", () => {
+  const h = fundHistory(snapshotsByAccount({ snapshots: [
+    ...balances.snapshots,
+    { accountId: "ira", date: "2026-11-10", balanceCents: 1100000, holdings: [{ symbol: "FXAIX", name: "500", valueCents: 1100000 }] },
+  ] }));
+  const ira = h.find((x) => x.accountId === "ira");
+  assert.deepEqual(ira.dates, ["2026-11-10", "2026-10-10"]);
+  assert.deepEqual(ira.funds.map((f) => [f.key, f.values]), [["FXAIX", { "2026-10-10": 700000, "2026-11-10": 1100000 }], ["ZZZZ", { "2026-10-10": 250000 }]]);
+  assert.deepEqual(h.find((x) => x.accountId === "wf-chk").funds, [{ key: "BALANCE", name: "Balance", symbol: null, values: { "2026-10-01": 500000, "2026-11-01": 600000 } }]);
 });

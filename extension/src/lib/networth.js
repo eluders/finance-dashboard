@@ -8,13 +8,11 @@
 //     home:     [{ date, valueCents, debtCents }],             equity = value − debt
 //     qty:      { XAG: [{ date, qty }], BTC: [{ date, qty }] }  troy ounces of silver / bitcoin held
 //     prices:   { XAG: [{ date, usd }], BTC: [{ date, usd }] }  at most one per day (api.gold-api.com)
-//     classes:  { <holding key>: <subclass id> },             the user's fund → class choices
-//     targets:  { <class id>: percent },                      long-term allocation goal: each class's target is
-//     targetDollars: { <class id>: cents },                   its fixed amount + its percent of the rest (classTargets)
-//     subTargets / subTargetDollars: { <subclass id>: … }     the same per type (S&P 500, Bonds, …): what the
-//                                                             Distribution tab uses; null until first edited, when
-//                                                             they're derived from the class targets (deriveSubTargets)
-//     includeHome: false,                                     count home equity in the distribution
+//     alloc:    { groups, otherOff } | null                   the Distribution tab: categories → types → funds,
+//                                                             with targets (see "allocation" below)
+//     classes, targets, targetDollars, subTargets, subTargetDollars, includeHome:
+//                                                             older distribution settings, only read to build
+//                                                             the first `alloc` (defaultAlloc)
 //     contrib:  { <accountId>: <category id> } }              category for an account's contributions
 //   Line: { id, name, kind: "accounts", accounts: [accountId] } | { id, name, kind: "manual" }
 //       | { id: "home", name, kind: "home" } | { id, name, kind: "qty", asset: "XAG" | "BTC" }
@@ -46,6 +44,7 @@ export const emptyNetworth = () => ({
   subTargets: null,
   subTargetDollars: null,
   includeHome: false,
+  alloc: null,
   contrib: {},
 });
 
@@ -61,6 +60,7 @@ export function normalizeNetworth(doc) {
   out.subTargets = doc.subTargets && typeof doc.subTargets === "object" ? { ...doc.subTargets } : null;
   out.subTargetDollars = doc.subTargetDollars && typeof doc.subTargetDollars === "object" ? { ...doc.subTargetDollars } : null;
   out.home = Array.isArray(doc.home) ? doc.home : [];
+  out.alloc = doc.alloc && Array.isArray(doc.alloc.groups) ? doc.alloc : null;
   return out;
 }
 
@@ -83,6 +83,7 @@ export function validateNetworth(doc) {
   dated(doc.home || [], "home values");
   for (const [k, v] of Object.entries(doc.qty || {})) dated(v, `${k} quantities`);
   for (const [k, v] of Object.entries(doc.prices || {})) dated(v, `${k} prices`);
+  if (doc.alloc != null) validateAlloc(doc.alloc);
   return doc;
 }
 
@@ -280,7 +281,7 @@ export function guessSubclass(h) {
 
 /**
  * Current holdings for the distribution: [{ lineId, key, name, sub, cents, accountId? }].
- * Accounts without holdings (bank accounts, cards) count as cash. Home equity only with includeHome.
+ * Accounts without holdings (bank accounts, cards) count as cash. Home equity, silver, bitcoin and manual lines are one position each.
  */
 export function positions(lines, nw, snaps, today) {
   const out = [];
@@ -306,7 +307,6 @@ export function positions(lines, nw, snaps, today) {
     } else {
       const v = lineValue(l, today, nw, snaps).cents;
       if (v == null) continue;
-      if (l.kind === "home" && !nw.includeHome) continue;
       const sub = l.kind === "home" ? "home" : l.kind === "qty" ? (l.asset === "BTC" ? "crypto" : "metals") : nw.classes[`LINE:${l.id}`] || "cash";
       out.push({ lineId: l.id, key: l.kind === "manual" ? `LINE:${l.id}` : l.id.toUpperCase(), name: l.name, symbol: null, sub, cents: v, fixed: l.kind !== "manual" });
     }
@@ -314,28 +314,113 @@ export function positions(lines, nw, snaps, today) {
   return out;
 }
 
-/** Totals per class id (CLASSES, plus "unclassified"). */
-export function classTotals(pos) {
-  const t = Object.fromEntries([...CLASSES.map((c) => [c.id, 0]), [UNCLASSIFIED, 0]]);
-  for (const p of pos) t[subclass(p.sub)?.cls || UNCLASSIFIED] += p.cents;
-  return t;
+// ---------- allocation (the Distribution tab) ----------
+// nw.alloc is null until the first edit on the Distribution tab; until then it's built from the types
+// above (known funds placed by guessSubclass / the older `classes` choices) and the older targets.
+//   { groups: [Category], otherOff?: true }
+//   Category: { id, name, mode: "pct" | "usd", pct, usd, types: [Type] }
+//   Type:     { id, name, mode, pct, usd, funds: [fund key], off?: true }    off = left out of every total
+// A target is a percent or a fixed dollar amount (usd, in cents). Percents move in 5% steps and, among one
+// list's percent entries, add up to 100: a category's percent is of what's left of the total after the
+// fixed amounts; a type's percent is of its category's target (after its fixed types). Funds that aren't in
+// any type are in "Other", which has no target of its own (otherOff leaves it out of the total).
+export const STEP = 5;
+
+/** Percents → multiples of 5 adding up to `total`, keeping their ratios (largest remainder). All zero: equal shares. */
+export function fitPcts(pcts, total = 100) {
+  const n = pcts.length;
+  if (!n) return [];
+  const units = Math.max(0, Math.round(total / STEP));
+  let w = pcts.map((p) => Math.max(0, +p || 0));
+  let sum = w.reduce((a, b) => a + b, 0);
+  if (!sum) { w = w.map(() => 1); sum = n; }
+  const exact = w.map((x) => (x * units) / sum);
+  const out = exact.map(Math.floor);
+  let left = units - out.reduce((a, b) => a + b, 0);
+  const order = exact.map((x, i) => [x - Math.floor(x), i]).sort((a, b) => b[0] - a[0] || a[1] - b[1]);
+  for (let k = 0; left > 0; k++, left--) out[order[k % n][1]] += 1;
+  return out.map((u) => u * STEP);
 }
 
 /**
- * Target value of each class: its fixed dollar amount, plus its percent of what's left after all the
- * fixed amounts ("$20,000 + 10%"). Percents are scaled so they cover that remainder exactly (they're
- * normally meant to add up to 100). If the fixed amounts exceed the total, they're scaled down to fit.
- * totals: { classId: cents } (CLASSES only count). Returns { classId: cents }.
+ * The stacked sliders: item i's band ends at its slider. Moving slider i to `at` percent (snapped to 5%)
+ * pushes any slider it passes along with it, so the percents still add up to 100. The last band always
+ * ends at 100 (it has no slider).
  */
-export function classTargets(totals, targets, targetDollars = {}, ids = CLASSES.map((c) => c.id)) {
-  const base = ids.reduce((a, id) => a + totals[id], 0);
-  const fixed = ids.reduce((a, id) => a + Math.max(0, +targetDollars[id] || 0), 0);
-  const scale = fixed > base && fixed > 0 ? Math.max(0, base) / fixed : 1;
+export function pushPct(pcts, i, at) {
+  if (i < 0 || i >= pcts.length - 1) return [...pcts];
+  const b = [];
+  let c = 0;
+  for (const p of pcts) b.push((c += p));
+  const v = Math.max(0, Math.min(100, Math.round(at / STEP) * STEP));
+  b[i] = v;
+  for (let j = i + 1; j < b.length - 1; j++) b[j] = Math.max(b[j], v);
+  for (let j = 0; j < i; j++) b[j] = Math.min(b[j], v);
+  b[b.length - 1] = 100;
+  return b.map((x, j) => x - (j ? b[j - 1] : 0));
+}
+
+/** A new entry at index `at` with `value` percent (default 5); the others make room, keeping their ratios. */
+export function insertPct(pcts, at, value = STEP) {
+  if (!pcts.length) return [100];
+  const v = Math.max(0, Math.min(100, Math.round(value / STEP) * STEP));
+  const rest = fitPcts(pcts, 100 - v);
+  rest.splice(at, 0, v);
+  return rest;
+}
+
+/** Entry i removed; the others grow to fill 100, keeping their ratios. */
+export function removePct(pcts, i) {
+  return fitPcts(pcts.filter((_, j) => j !== i));
+}
+
+/** Re-fits a list's percent entries (in place) so they add up to 100 in 5% steps. */
+export function fitStack(items) {
+  const st = items.filter((x) => x.mode !== "usd");
+  fitPcts(st.map((x) => x.pct)).forEach((p, k) => { st[k].pct = p; });
+  return items;
+}
+
+/**
+ * Target cents for each item of one list: fixed amounts first (scaled down if they're more than `base`),
+ * then what's left by percent, among the items that count (on[i]); their percents are scaled to cover it.
+ */
+export function levelTargets(items, base, on = items.map(() => true)) {
+  base = Math.max(0, base);
+  const fixed = items.reduce((a, x, i) => a + (on[i] && x.mode === "usd" ? Math.max(0, x.usd || 0) : 0), 0);
+  const scale = fixed > base ? base / fixed : 1;
   const rest = Math.max(0, base - fixed * scale);
-  const psum = ids.reduce((a, id) => a + Math.max(0, +targets[id] || 0), 0);
-  const out = {};
-  for (const id of ids) out[id] = Math.round(Math.max(0, +targetDollars[id] || 0) * scale + (psum ? (rest * Math.max(0, +targets[id] || 0)) / psum : 0));
-  return out;
+  const psum = items.reduce((a, x, i) => a + (on[i] && x.mode !== "usd" ? Math.max(0, x.pct || 0) : 0), 0);
+  return items.map((x, i) => (!on[i] ? 0
+    : x.mode === "usd" ? Math.round(Math.max(0, x.usd || 0) * scale)
+    : psum ? Math.round((rest * Math.max(0, x.pct || 0)) / psum) : 0));
+}
+
+/**
+ * Today's allocation against the targets. pos: positions(). Returns
+ * { total, groups: [{ g, value, target, on, types: [{ t, value, target, on }] }], other: { funds, value, on, target: 0 } }.
+ * Values of types that are off don't count anywhere (they're still reported, as `value`, for display).
+ * A category counts only if one of its types does.
+ */
+export function allocModel(alloc, pos) {
+  const cents = new Map();
+  for (const p of pos) cents.set(p.key, (cents.get(p.key) || 0) + p.cents);
+  const placed = new Set(alloc.groups.flatMap((g) => g.types.flatMap((t) => t.funds)));
+  const valueOf = (keys) => keys.reduce((a, k) => a + (cents.get(k) || 0), 0);
+  const groups = alloc.groups.map((g) => {
+    const types = g.types.map((t) => ({ t, value: valueOf(t.funds), on: !t.off }));
+    return { g, types, value: types.reduce((a, x) => a + (x.on ? x.value : 0), 0), on: types.some((x) => x.on) };
+  });
+  const otherFunds = [...cents.keys()].filter((k) => !placed.has(k));
+  const other = { funds: otherFunds, value: valueOf(otherFunds), on: !alloc.otherOff, target: 0 };
+  const total = groups.reduce((a, x) => a + x.value, 0) + (other.on ? other.value : 0);
+  const gt = levelTargets(groups.map((x) => x.g), total, groups.map((x) => x.on));
+  groups.forEach((x, i) => {
+    x.target = gt[i];
+    const tt = levelTargets(x.types.map((y) => y.t), x.target, x.types.map((y) => y.on));
+    x.types.forEach((y, j) => { y.target = tt[j]; });
+  });
+  return { total, groups, other };
 }
 
 /** Splits `total` cents across keys in proportion to weights, rounding so the parts add up exactly. */
@@ -352,49 +437,92 @@ function split(total, weights) {
 }
 
 /**
- * Moving `amount` cents from the classes over their target to the classes under it. Sells add up to
- * `amount` and so do buys; each class's share is in proportion to how far it is from its target.
- * Without an amount (null), or with more than is needed, it's the full rebalance ("needed").
- * Returns { targets, gaps (target − now), needed, amount (what's moved), moves: { classId: cents, − = sell } }.
+ * Moving `amount` cents from what's over its target to what's under it. Sells add up to `amount` and so
+ * do buys; each one's share is in proportion to how far it is from its target. Without an amount (null),
+ * or with more than is needed, it's the full rebalance ("needed").
+ * values, goals: { id: cents }. Returns { gaps (goal − now), needed, amount (what's moved), moves: { id: cents, − = sell } }.
  */
-export function transfers(totals, targets, targetDollars = {}, amount = null, ids = CLASSES.map((c) => c.id)) {
-  const goal = classTargets(totals, targets, targetDollars, ids);
-  const gaps = Object.fromEntries(ids.map((id) => [id, goal[id] - totals[id]]));
+export function rebalance(values, goals, amount = null) {
+  const ids = Object.keys(goals);
+  const gaps = Object.fromEntries(ids.map((id) => [id, goals[id] - (values[id] || 0)]));
   const over = Object.fromEntries(ids.map((id) => [id, Math.max(0, -gaps[id])]));
   const under = Object.fromEntries(ids.map((id) => [id, Math.max(0, gaps[id])]));
   const needed = Math.min(Object.values(over).reduce((a, b) => a + b, 0), Object.values(under).reduce((a, b) => a + b, 0));
   const move = Math.max(0, Math.min(amount == null ? needed : amount, needed));
   const sells = split(move, over), buys = split(move, under);
-  const moves = Object.fromEntries(ids.map((id) => [id, buys[id] - sells[id]]));
-  return { targets: goal, gaps, needed, amount: move, moves };
-}
-
-/** Totals per subclass id (plus "unclassified"). */
-export function subTotals(pos) {
-  const t = Object.fromEntries([...SUBCLASSES.map((s) => [s.id, 0]), [UNCLASSIFIED, 0]]);
-  for (const p of pos) t[subclass(p.sub) ? p.sub : UNCLASSIFIED] += p.cents;
-  return t;
+  return { gaps, needed, amount: move, moves: Object.fromEntries(ids.map((id) => [id, buys[id] - sells[id]])) };
 }
 
 /**
- * Per-type targets from the older per-class ones: each class's percent (and fixed $) is shared among its
- * types in proportion to what's in them today (all of it to the class's first type if it holds nothing).
- * ids: the types shown. Returns { pcts, dollars }.
+ * The starting allocation, before the first edit: the built-in categories and types, each fund in the type
+ * it's known as (unknown ones in Other), home equity left out unless includeHome was on. Targets come from
+ * the older per-type ones (subTargets / subTargetDollars), else the per-category ones shared among a
+ * category's types by what each holds today.
  */
-export function deriveSubTargets(nw, totalsBySub, ids) {
-  const pcts = {}, dollars = {};
-  for (const c of CLASSES) {
-    const subs = SUBCLASSES.filter((x) => x.cls === c.id && ids.includes(x.id));
-    if (!subs.length) continue;
-    const w = subs.map((x) => Math.max(0, totalsBySub[x.id] || 0));
-    const sum = w.reduce((a, b) => a + b, 0);
-    const share = (i) => (sum ? w[i] / sum : i === 0 ? 1 : 0);
-    const P = +nw.targets?.[c.id] || 0, D = +nw.targetDollars?.[c.id] || 0;
-    subs.forEach((x, i) => {
-      pcts[x.id] = Math.round(P * share(i) * 10) / 10;
-      const dv = Math.round(D * share(i));
-      if (dv) dollars[x.id] = dv;
-    });
+export function defaultAlloc(nw, pos) {
+  const funds = new Map();
+  for (const p of pos) { const f = funds.get(p.key) || { sub: p.sub, cents: 0 }; f.cents += p.cents; funds.set(p.key, f); }
+  const keysOf = (sub) => [...funds].filter(([, f]) => f.sub === sub).map(([k]) => k);
+  const centsOf = (sub) => keysOf(sub).reduce((a, k) => a + Math.max(0, funds.get(k).cents), 0);
+  const groups = CLASSES.map((c) => {
+    const subs = SUBCLASSES.filter((s) => s.cls === c.id);
+    const off = (s) => s.id === "home" && !nw.includeHome;
+    const w = subs.map((s) => (off(s) ? 0 : centsOf(s.id)));
+    const wsum = w.reduce((a, b) => a + b, 0);
+    const first = subs.findIndex((s) => !off(s));
+    const share = (i) => (wsum ? w[i] / wsum : i === first ? 1 : 0);
+    const P = subs.map((s, i) => (nw.subTargets ? +nw.subTargets[s.id] || 0 : (+nw.targets?.[c.id] || 0) * share(i)));
+    const D = subs.map((s, i) => (nw.subTargetDollars ? +nw.subTargetDollars[s.id] || 0 : Math.round((+nw.targetDollars?.[c.id] || 0) * share(i))));
+    const fixed = (i) => D[i] > 0 && !P[i];
+    const types = subs.map((s, i) => ({ id: s.id, name: s.name, mode: fixed(i) ? "usd" : "pct", pct: P[i], usd: fixed(i) ? D[i] : null, funds: keysOf(s.id), ...(off(s) ? { off: true } : {}) }));
+    const pSum = P.reduce((a, b) => a + b, 0), dSum = D.reduce((a, b) => a + b, 0);
+    return { id: c.id, name: c.name, mode: dSum > 0 && !pSum ? "usd" : "pct", pct: pSum, usd: dSum > 0 && !pSum ? dSum : null, types: fitStack(types) };
+  });
+  return { groups: fitStack(groups) };
+}
+
+export function validateAlloc(a) {
+  if (!a || !Array.isArray(a.groups)) throw new Error("Bad distribution settings.");
+  const ids = { category: new Set(), type: new Set() }, funds = new Set(); // a category and a type may share an id
+  const item = (x, what) => {
+    if (typeof x.id !== "string" || !x.id || ids[what].has(x.id)) throw new Error(`Every ${what} needs its own id.`);
+    if (typeof x.name !== "string") throw new Error(`A ${what} has no name.`);
+    if (!["pct", "usd"].includes(x.mode)) throw new Error(`${what} "${x.name}" has an unknown target kind.`);
+    ids[what].add(x.id);
+  };
+  for (const g of a.groups) {
+    item(g, "category");
+    if (!Array.isArray(g.types)) throw new Error(`Category "${g.name}" has no type list.`);
+    for (const t of g.types) {
+      item(t, "type");
+      if (!Array.isArray(t.funds)) throw new Error(`Type "${t.name}" has no fund list.`);
+      for (const f of t.funds) {
+        if (funds.has(f)) throw new Error(`"${f}" is in two types.`);
+        funds.add(f);
+      }
+    }
   }
-  return { pcts, dollars };
+  return a;
+}
+
+/**
+ * Every saved value of every fund, per account (balances.json keeps one snapshot per account per day,
+ * holdings included). Returns [{ accountId, dates (newest first), funds: [{ key, name, symbol, values: { date: cents } }] }];
+ * an account saved without holdings has one row, its balance (key "BALANCE").
+ */
+export function fundHistory(snaps) {
+  const out = [];
+  for (const [accountId, list] of snaps) {
+    const funds = new Map();
+    const row = (key, name, symbol) => {
+      if (!funds.has(key)) funds.set(key, { key, name, symbol, values: {} });
+      return funds.get(key);
+    };
+    for (const s of list) {
+      if (s.holdings?.length) for (const h of s.holdings) row(holdingKey(h), h.name || h.symbol, h.symbol || null).values[s.date] = h.valueCents;
+      else row("BALANCE", "Balance", null).values[s.date] = s.balanceCents;
+    }
+    out.push({ accountId, dates: list.map((s) => s.date).reverse(), funds: [...funds.values()] });
+  }
+  return out;
 }

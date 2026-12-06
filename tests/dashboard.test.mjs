@@ -1176,45 +1176,125 @@ test("Net worth: lines from saved balances, manual cash + silver × live price, 
   assert.ok(outboxNow().networth.doc.lines.some((l) => l.name === "My Roth" && l.accounts?.length === 1 && !l.auto));
 });
 
-test("Distribution: classes vs target, unknown funds to classify, calculator places all the new money", async () => {
+test("Distribution: categories → types → funds, stacked sliders, $ targets, Sell / buy, Holdings keeps the rows, Other, fund history", async () => {
   await go("#distribution");
-  const rows = $$("#distributionBody table.alloc tbody tr");
-  assert.ok(rows.some((r) => /US stocks/.test(r.textContent)));
-  assert.ok(rows.some((r) => r.classList.contains("unclassified")), "Mystery fund is unclassified");
-  const sel = $('#distributionBody select[aria-label="Mystery fund class"]');
-  sel.value = "intl_total"; fire(sel, "change");
+  const catRow = (name) => $$("#distributionBody tr.dist-class").find((r) => r.querySelector(".cat-name").textContent === name);
+  const typeRow = (name) => $$("#distributionBody tr.dist-sub").find((r) => r.querySelector(".type-name").textContent === name);
+  const doc = () => outboxNow().networth.doc;
+  const group = (name) => doc().alloc.groups.find((g) => g.name === name);
+  const pctSum = (list) => list.filter((x) => x.mode === "pct").reduce((a, x) => a + x.pct, 0);
+  const shown = (rows) => rows.filter((r) => r.querySelector(".stk")).reduce((a, r) => a + Number(r.querySelector(".stk-lab").textContent.replace("%", "")), 0);
+  assert.ok(catRow("US stocks") && typeRow("S&P 500") && typeRow("Emerging markets"), "every type has a row");
+  assert.ok(catRow("Real estate") && typeRow("Home equity"), "home equity is a type in Real estate");
+  assert.equal(typeRow("Home equity").querySelector("input.type-on").checked, false, "left out until ticked");
+  assert.match($('#distributionBody tr[data-row="other"]').textContent, /1 fund not in a type/, "the unknown fund waits in Other");
+  assert.equal($$("#distributionBody tr.dist-class .stk").length, 5, "categories have sliders");
+  assert.equal(shown($$("#distributionBody tr.dist-class")), 100, "category bands add up to 100%");
+  assert.equal($$("#distributionBody .alloc-bar").length, 0);
+
+  // a slider pushes its neighbour; the list still adds up to 100 (5% steps)
+  const usThumb = $('#distributionBody .stk-thumb[aria-label="US stocks target %"]');
+  usThumb.dispatchEvent(new window.KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
   await settle();
-  assert.equal(outboxNow().networth.doc.classes.ZZZZ, "intl_total");
-  assert.ok(!$$("#distributionBody table.alloc tbody tr").some((r) => r.classList.contains("unclassified")));
-  // the Sell / buy column: blank = full rebalance; a set amount splits sells and buys so each adds up to it
-  // category rows are sums: bars and target boxes only on the type rows (S&P 500, Bonds, …), which always show
-  const typeRow = (name) => $$("#distributionBody table.alloc tr.dist-sub").find((r) => r.querySelector("td").textContent === name);
-  assert.ok(typeRow("S&P 500") && typeRow("Bonds") && typeRow("Emerging markets"), "every type has a row, even empty ones");
-  assert.ok(typeRow("S&P 500").querySelector(".alloc-bar") && typeRow("S&P 500").querySelector('input[aria-label="S&P 500 target %"]'));
-  assert.equal($$("#distributionBody tr.dist-class .alloc-bar").length, 0, "no bars on category rows");
-  const moves = () => $$("#distributionBody table.alloc tr.dist-sub td.move-cell").map((td) => td.textContent);
+  assert.equal(group("US stocks").pct, 60);
+  assert.equal(group("International stocks").pct, 20, "the next band gave way");
+  assert.equal(pctSum(doc().alloc.groups), 100);
+  assert.equal(document.activeElement?.getAttribute("aria-label"), "US stocks target %", "focus stays on the slider");
+  // dragging with the mouse: the bands follow live, and it's saved on release
+  const ti = $('#distributionBody .stk-thumb[aria-label="Total international target %"]');
+  ti.parentElement.getBoundingClientRect = () => ({ left: 0, width: 200, top: 0, height: 22, right: 200, bottom: 22 });
+  const ptr = (type, x) => ti.dispatchEvent(new window.MouseEvent(type, { bubbles: true, clientX: x }));
+  assert.deepEqual(group("International stocks").types.map((t) => t.pct), [100, 0, 0]);
+  ptr("pointerdown", 199); ptr("pointermove", 120); ptr("pointermove", 101);
+  assert.equal(typeRow("Developed markets").querySelector(".stk-lab").textContent, "50%", "the next band follows while dragging");
+  ptr("pointerup", 101);
+  await settle();
+  assert.deepEqual(group("International stocks").types.map((t) => t.pct), [50, 50, 0], "snapped to 5%");
+
+  // funds are added to a type in its settings; ones already in a type can't be picked twice
+  $('#distributionBody button[aria-label="S&P 500 settings"]').click();
+  const pick1 = $('#distributionBody select[aria-label="S&P 500 fund 1"]');
+  assert.equal(pick1.value, "FXAIX");
+  assert.ok([...pick1.options].find((o) => o.value === "VTSAX").disabled, "VTSAX is in Total US market");
+  $('#distributionBody button[aria-label="Add a fund to S&P 500"]').click();
+  const pick2 = $('#distributionBody select[aria-label="S&P 500 fund 2"]');
+  assert.equal(pick2.value, "");
+  assert.ok([...pick2.options].find((o) => o.value === "FXAIX").disabled, "already in this type");
+  pick2.value = "ZZZZ"; fire(pick2, "change");
+  await settle();
+  assert.deepEqual(group("US stocks").types.find((t) => t.name === "S&P 500").funds, ["FXAIX", "ZZZZ"]);
+  assert.match($('#distributionBody tr[data-row="other"]').textContent, /0 funds not in a type/, "it left Other");
+  assert.match(typeRow("S&P 500").textContent, /\$10,000/, "FXAIX $8,000 + Mystery $2,000");
+
+  // drag Bonds into US stocks (after S&P 500): it comes in at 5%, both lists still add up to 100
+  const bonds = typeRow("Bonds");
+  bonds.querySelector(".drag-handle").dispatchEvent(new window.Event("pointerdown", { bubbles: true }));
+  bonds.dispatchEvent(new window.Event("dragstart", { bubbles: true }));
+  typeRow("S&P 500").dispatchEvent(new window.Event("drop", { bubbles: true, cancelable: true }));
+  await settle();
+  const us = group("US stocks").types;
+  assert.deepEqual(us.map((t) => t.name).slice(0, 3), ["Total US market", "S&P 500", "Bonds"]);
+  assert.equal(us.find((t) => t.name === "Bonds").pct, 5);
+  assert.equal(pctSum(us), 100);
+  assert.deepEqual(group("Cash & bonds").types.map((t) => [t.name, t.pct]), [["Cash", 100]], "the one left takes it all");
+
+  // a fixed dollar target instead of a percent
+  $('#distributionBody button[aria-label="Cash & bonds: fixed dollar target"]').click();
+  await settle();
+  const usdIn = $('#distributionBody input[aria-label="Cash & bonds target $"]');
+  assert.ok(usdIn && !$('#distributionBody .stk-thumb[aria-label="Cash & bonds target %"]'), "an amount box, no slider");
+  usdIn.value = "3000"; fire(usdIn, "change");
+  await settle();
+  assert.deepEqual([group("Cash & bonds").mode, group("Cash & bonds").usd], ["usd", 300000]);
+  assert.equal(pctSum(doc().alloc.groups), 100, "the others still add up to 100%");
+  assert.match(catRow("Cash & bonds").querySelector(".tgt-val").textContent, /^\$3,000$/);
+
+  // Sell / buy from one Total to move
+  const moves = () => $$("#distributionBody tr.dist-sub td.move-cell, #distributionBody tr.other td.move-cell").map((td) => td.textContent);
   const sumOf = (word) => moves().filter((t) => t.startsWith(word)).reduce((x, t) => x + Number(t.replace(/[^0-9]/g, "")), 0);
-  assert.ok(moves().some((t) => t.startsWith("Sell")) && moves().some((t) => t.startsWith("Buy")), moves().join(" | "));
-  assert.equal($("#distributionBody").textContent.includes("Move toward the target"), false, "no separate calculator card");
   const amt = $('#distributionBody input[aria-label="Total to move"]');
   amt.value = "1000"; fire(amt, "input");
-  assert.ok(Math.abs(sumOf("Sell") - 1000) <= 2 && Math.abs(sumOf("Buy") - 1000) <= 2, `sells and buys each about $1,000: ${moves().join(" | ")}`);
-  // a fixed dollar target on top of the percent
-  const cashDollars = $('#distributionBody input[aria-label="Cash target $"]');
-  cashDollars.value = "500"; fire(cashDollars, "change");
-  await settle();
-  const saved = outboxNow().networth.doc;
-  assert.equal(saved.subTargetDollars.cash, 50000);
-  assert.ok(Object.keys(saved.subTargets).includes("us_sp500"), "the first edit keeps every type's target");
-  assert.match(typeRow("Cash").querySelector(".target-val").textContent, /^= \$/);
+  assert.ok(Math.abs(sumOf("Sell") - 1000) <= 2 && Math.abs(sumOf("Buy") - 1000) <= 2, moves().join(" | "));
 
-  // one table, two views: the toggle switches to where each type is held
-  assert.equal($("#distributionBody table.matrix"), null);
-  [...$$("#distributionBody .seg-btn")].find((b) => b.textContent === "Holdings").click();
-  assert.ok($("#distributionBody table.matrix"), "holdings view");
-  assert.ok($$("#distributionBody table.matrix td.mx-sub").some((td) => td.textContent === "Bonds"), "type rows always show");
+  // untick a type: left out of every total
+  const before = $("#distributionBody .nw-total").textContent;
+  const cashBox = typeRow("Cash").querySelector("input.type-on");
+  cashBox.checked = false; fire(cashBox, "change");
+  await settle();
+  assert.equal(group("Cash & bonds").types[0].off, true);
+  assert.notEqual($("#distributionBody .nw-total").textContent, before);
+  const cashBox2 = typeRow("Cash").querySelector("input.type-on");
+  cashBox2.checked = true; fire(cashBox2, "change");
+  await settle();
+
+  // add, rename and delete a category
+  button("#distributionBody", "+ Category").click();
+  await settle();
+  const nameIn = $('#distributionBody input[aria-label="Category name"]');
+  assert.equal(nameIn.value, "New category");
+  nameIn.value = "Crypto"; fire(nameIn, "change");
+  await settle();
+  assert.equal(group("Crypto").pct, 5, "a new category starts at 5%");
+  assert.equal(pctSum(doc().alloc.groups), 100);
+  button("#distributionBody", "Delete category").click();
+  button("#distributionBody", "Click again to delete this category").click();
+  await settle();
+  assert.equal(group("Crypto"), undefined);
+
+  // Holdings: the same rows in the same order; only the right-hand columns change
+  const keys = () => $$("#distributionBody table.alloc tbody tr").map((r) => r.dataset.row);
+  const distKeys = keys();
+  button("#distributionBody", "Holdings").click();
+  assert.ok($("#distributionBody table.alloc.view-hold"));
+  assert.deepEqual(keys(), distKeys, "rows don't move");
+  assert.equal($("#distributionBody .move-row").style.visibility, "hidden", "the move box keeps its space");
+  assert.ok($$("#distributionBody table.alloc thead th").some((th) => th.textContent === "Fidelity ROTH IRA" || th.textContent === "My Roth"), "a column per line");
   assert.equal(localStorage.getItem("fd:distView"), "holdings", "remembered");
-  [...$$("#distributionBody .seg-btn")].find((b) => b.textContent === "Distribution").click();
-  // the funds list is collapsed until opened
-  assert.equal($("#distributionBody details.funds").open, false);
+  button("#distributionBody", "Distribution").click();
+
+  // every saved fund balance, collapsed until opened
+  const hist = $("#distributionBody details.funds");
+  assert.equal(hist.open, false);
+  assert.match(hist.textContent, /Fund history/);
+  assert.ok($$("#distributionBody .fund-history td").some((td) => /FXAIX/.test(td.textContent)));
 });

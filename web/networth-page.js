@@ -2,15 +2,16 @@
 //   Net worth: total, a stacked area chart of every line over time (each point = the last known value of
 //   every line on that day), and a table of lines → accounts with when each was fetched. Cash, home
 //   (value − debt), silver and bitcoin (quantity × live price) are entered here.
-//   Distribution: how today's net worth splits across asset classes, the long-term target, a calculator
-//   for moving toward it, the holdings matrix (classes × lines) and each fund's class.
+//   Distribution: how today's net worth splits across the user's categories and types (each a set of funds),
+//   the long-term target (sliders), what to sell / buy to move toward it, where each type is held, and
+//   every saved fund balance.
 // Data: networth.json (edited here, saved through the outbox as a whole doc) + balances.json (from the
 // extension). See extension/src/lib/networth.js.
 import { el, fmtMoney, fmtDate } from "../extension/src/lib/ui.js";
 import { parseMoneyInput } from "../extension/src/lib/splits.js";
 import {
   emptyNetworth, snapshotsByAccount, effectiveLines, lineValue, series, putDated, asOf, priceOn, ASSETS,
-  CLASSES, SUBCLASSES, UNCLASSIFIED, subclass, positions, classTotals, transfers, accountLabel, subTotals, deriveSubTargets,
+  positions, accountLabel, defaultAlloc, allocModel, rebalance, pushPct, insertPct, fitStack, STEP, fundHistory,
 } from "../extension/src/lib/networth.js";
 import { stackedAreaChart } from "./lib/stack-chart.js";
 
@@ -26,7 +27,6 @@ let range = (() => { try { return localStorage.getItem(RANGE_KEY) || "1y"; } cat
 // own band (colored in list order) and the rest fold into a gray "Other".
 const SERIES_COLORS = ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a4ce2", "#ec4647"];
 const OTHER_COLOR = "#a3a8b3";
-const CLASS_COLORS = { cash: "#257de0", us: "#f47230", intl: "#00b894", realestate: "#f2a600", commodities: "#ee7fac", [UNCLASSIFIED]: "#a3a8b3" };
 const CONTRIBUTES = /^(401k|403b|457b|hsa)$/; // workplace accounts whose contributions get imported
 
 /** ctx: { call, queueOp, setStatus, setTxCategories(items) → n, accounts, txns, cats } (live getters) */
@@ -294,203 +294,486 @@ function linesTable(L, vals, rerender) {
 }
 
 // ======================= Distribution =======================
-// One table, two views (toggle, remembered): "Distribution" (now vs target per type, with a Sell / buy
-// column driven by one Total to move) and "Holdings" (where each type is held, per line). Category rows
-// (Cash & bonds, US stocks, …) are sums; every type row (S&P 500, Bonds, …) always shows.
+// One table. Type / Value / Now stay put; the columns to the right switch between "Distribution" (target
+// sliders, target $, Sell / buy) and "Holdings" (where each type is held, per line), and the rows never move,
+// so the two can be compared by flipping back and forth. Categories and types are the user's (nw.alloc):
+// ☰ drags a row (a type can go to another category), ▸ opens its settings (name, delete, a type's funds),
+// the checkbox leaves a type out of every total. "Other" holds every fund that isn't in a type.
+// Sliders: a category's is its share of the total, a type's its share of its category; each list's bands
+// stack edge to edge and always add up to 100% (pushPct), in 5% steps. "$" makes a row a fixed amount.
 let moveAmount = ""; // "Total to move" (kept while you click around)
 const DIST_VIEW_KEY = "fd:distView";
 let distView = (() => { try { return localStorage.getItem(DIST_VIEW_KEY) === "holdings" ? "holdings" : "distribution"; } catch (_) { return "distribution"; } })();
-let fundsOpen = false;
+const openRows = new Set(); // "g:<id>", "t:<id>", "other": settings shown
+const extraSlots = {}; // type id → empty fund pickers showing (added with "+")
+let historyOpen = false;
+let focusAfter = null; // data-focus of the element to focus after the next render
+let dragging = null; // { kind: "g" | "t", id }
+let armed = null; // id whose Delete was clicked once (a second click deletes)
+
+const newId = (p) => `${p}-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`;
+const isPct = (x) => x.mode !== "usd";
+const levelList = (a, key) => (key === "groups" ? a.groups : a.groups.find((g) => `types:${g.id}` === key)?.types || []);
+/** Writes a list's new slider percents back onto its percent entries. */
+const setPcts = (list, pcts) => list.filter(isPct).forEach((x, i) => { x.pct = pcts[i]; });
 
 export function renderDistribution(body) {
+  const scrollX = body.querySelector(".table-scroll")?.scrollLeft || 0;
   body.innerHTML = "";
   const rerender = () => renderDistribution(body);
   ensurePrices(rerender);
   const L = lines();
   const d = today();
+  const accts = acctById();
   const pos = positions(L, nw, snaps, d).filter((p) => p.cents);
-  const byClass = classTotals(pos);
-  const bySub = subTotals(pos);
-  const total = Object.values(byClass).reduce((a, b) => a + b, 0);
+  const alloc = nw.alloc || defaultAlloc(nw, pos);
+  const m = allocModel(alloc, pos);
+  const total = m.total;
   const pct = (c) => (total ? (c / total) * 100 : 0);
+  const lineName = (id) => L.find((l) => l.id === id)?.name || "";
+  const hold = distView === "holdings";
 
-  // the types that get a row (and a target): all of them; home equity only when it's included
-  const subs = SUBCLASSES.filter((x) => x.id !== "home" || nw.includeHome);
-  const ids = subs.map((x) => x.id);
-  const derived = deriveSubTargets(nw, bySub, ids);
-  const tPcts = nw.subTargets || derived.pcts;
-  const tDollars = nw.subTargetDollars || derived.dollars;
-  const tsum = Math.round(ids.reduce((a, id) => a + (+tPcts[id] || 0), 0) * 10) / 10;
-  const plan = (amount) => transfers(bySub, tPcts, tDollars, amount, ids);
-  const full = plan(null);
-  /** Saves a target change; the first change keeps all the (derived) per-type targets. */
-  const saveTargets = (fn) => {
+  /** Saves a change to the categories / types / targets (the first one also saves the starting setup). */
+  const save = (fn) => {
     const next = structuredClone(nw);
-    next.subTargets = { ...tPcts };
-    next.subTargetDollars = { ...tDollars };
-    fn(next);
+    next.alloc = structuredClone(alloc);
+    fn(next.alloc);
     commit(next);
     rerender();
   };
+  const findT = (a, id) => { for (const g of a.groups) { const i = g.types.findIndex((t) => t.id === id); if (i >= 0) return { g, t: g.types[i], i }; } return {}; };
 
-  const incl = el("input", { type: "checkbox" });
-  incl.checked = !!nw.includeHome;
-  incl.onchange = () => { const next = structuredClone(nw); next.includeHome = incl.checked; commit(next); rerender(); };
-  const homeLine = L.find((l) => l.kind === "home");
-  const homeV = homeLine ? lineValue(homeLine, d, nw, snaps).cents : null;
+  // ---- every fund there is: held now, or still listed in a type ----
+  const catalog = new Map();
+  for (const p of pos) {
+    const f = catalog.get(p.key) || { key: p.key, label: fundLabel(p, accts), cents: 0, where: new Set() };
+    f.cents += p.cents;
+    f.where.add(lineName(p.lineId));
+    catalog.set(p.key, f);
+  }
+  const owner = new Map(); // fund key → type
+  for (const g of alloc.groups) for (const t of g.types) for (const k of t.funds) {
+    owner.set(k, t);
+    if (!catalog.has(k)) catalog.set(k, { key: k, label: k, cents: 0, where: new Set(), gone: true });
+  }
+  const fundText = (f) => `${f.label} · ${f.gone ? "not held now" : dollars(f.cents)}`;
+
+  // ---- what to sell / buy: per type (and Other, whose target is 0) ----
+  const values = {}, goals = {};
+  for (const x of m.groups) for (const y of x.types) if (y.on) { values[y.t.id] = y.value; goals[y.t.id] = y.target; }
+  if (m.other.on && m.other.value) { values.__other = m.other.value; goals.__other = 0; }
+  const full = rebalance(values, goals);
+
+  // ---- the stacked sliders ----
+  const drawers = new Map(); // list key → [draw(pcts)]
+  const slider = (key, list, item, name, color) => {
+    const stack = list.filter(isPct);
+    const k = stack.indexOf(item);
+    const band = el("div", { class: "stk-band", style: `--c:${color}` }, el("span", { class: "stk-lab" }));
+    const last = k === stack.length - 1;
+    const thumb = last ? null : el("div", { class: "stk-thumb", tabindex: "0", role: "slider", "aria-label": `${name} target %`, "aria-valuemin": "0", "aria-valuemax": "100", "data-focus": `thumb:${key}:${item.id}`, title: "Drag (or ← →) to change; it pushes the sliders next to it" });
+    const track = el("div", { class: `stk${last ? " stk-last" : ""}`, title: last ? "The last band always ends at 100%: move the slider above it to change it" : null }, band, thumb);
+    let cur = stack.map((x) => x.pct);
+    const draw = (pcts) => {
+      cur = pcts;
+      const start = pcts.slice(0, k).reduce((a, b) => a + b, 0), p = pcts[k];
+      band.style.left = `${start}%`;
+      band.style.width = `${p}%`;
+      band.firstChild.textContent = `${p}%`;
+      band.classList.toggle("narrow", p < 10);
+      band.classList.toggle("zero", p === 0);
+      if (thumb) { thumb.style.left = `${start + p}%`; thumb.setAttribute("aria-valuenow", String(start + p)); thumb.setAttribute("aria-valuetext", `${p}%`); }
+    };
+    draw(cur);
+    if (!drawers.has(key)) drawers.set(key, []);
+    drawers.get(key).push(draw);
+    const done = (pcts) => {
+      focusAfter = `thumb:${key}:${item.id}`;
+      if (pcts.every((p, i) => p === stack[i].pct)) { rerender(); return; }
+      save((a) => setPcts(levelList(a, key), pcts));
+    };
+    if (thumb) {
+      let from = null; // the percents when the drag started (so dragging back un-pushes)
+      const at = (e) => { const r = track.getBoundingClientRect(); return r.width ? ((e.clientX - r.left) / r.width) * 100 : null; };
+      thumb.addEventListener("pointerdown", (e) => { e.preventDefault(); thumb.setPointerCapture?.(e.pointerId); from = cur; thumb.classList.add("active"); });
+      thumb.addEventListener("pointermove", (e) => { if (!from) return; const v = at(e); if (v != null) { const next = pushPct(from, k, v); for (const f of drawers.get(key)) f(next); } });
+      const end = () => { if (!from) return; from = null; thumb.classList.remove("active"); done(cur); };
+      thumb.addEventListener("pointerup", end);
+      thumb.addEventListener("pointercancel", end);
+      thumb.addEventListener("keydown", (e) => {
+        const dir = { ArrowRight: 1, ArrowUp: 1, ArrowLeft: -1, ArrowDown: -1 }[e.key];
+        if (!dir) return;
+        e.preventDefault();
+        done(pushPct(cur, k, cur.slice(0, k + 1).reduce((a, b) => a + b, 0) + dir * STEP));
+      });
+    }
+    return track;
+  };
+
+  /** The Target cell: a slider, or a fixed amount; "$" switches between them. base: what the list's targets share. */
+  const targetCell = (key, list, item, name, color, target, base) => {
+    const usdMode = item.mode === "usd";
+    const btn = el("button", { class: `usd-toggle${usdMode ? " on" : ""}`, "aria-pressed": String(usdMode), "aria-label": `${name}: fixed dollar target`, title: usdMode ? "Back to a percent" : "A fixed dollar amount instead of a percent" }, "$");
+    btn.onclick = () => save((a) => {
+      const l = levelList(a, key);
+      const it = l.find((x) => x.id === item.id);
+      if (!usdMode) {
+        it.mode = "usd";
+        it.usd = Math.round(target / 10000) * 10000 || null; // starts at today's target, to the $100
+        fitStack(l);
+      } else {
+        // back to a slider, at about the share its amount was (the others make room)
+        const share = base ? (target / base) * 100 : STEP;
+        const others = l.filter((x) => isPct(x) && x !== it).map((x) => x.pct);
+        it.mode = "pct";
+        it.usd = null;
+        setPcts(l, insertPct(others, l.filter(isPct).indexOf(it), Math.max(STEP, share)));
+      }
+    });
+    let ctl;
+    if (usdMode) {
+      const inp = el("input", { class: "nw-input dollars", inputmode: "decimal", value: item.usd ? String(item.usd / 100) : "", placeholder: "0", "aria-label": `${name} target $`, "data-focus": `usd:${key}:${item.id}` });
+      inp.onchange = () => {
+        const cents = inp.value.trim() ? parseMoneyInput(inp.value) : 0;
+        if (cents == null) { ctx.setStatus(`"${inp.value}" isn't an amount.`, "bad"); inp.value = item.usd ? String(item.usd / 100) : ""; return; }
+        save((a) => { levelList(a, key).find((x) => x.id === item.id).usd = cents || null; });
+      };
+      inp.onkeydown = (e) => { if (e.key === "Enter") inp.blur(); };
+      ctl = el("div", { class: "usd-box" }, "$", inp);
+    } else ctl = slider(key, list, item, name, color);
+    return el("td", { class: "tgt" }, el("div", { class: "tgt-in" }, btn, ctl));
+  };
+
+  // ---- columns ----
+  const cols = L.filter((l) => pos.some((p) => p.lineId === l.id));
+  const inLine = (keys, lineId) => pos.filter((p) => p.lineId === lineId && keys.has(p.key)).reduce((a, p) => a + p.cents, 0);
+  const lineCells = (keys, strong) => (cols.length ? cols.map((l) => { const v = inLine(keys, l.id); return el("td", { class: `num${v && strong ? " mx-has" : ""}` }, v ? dollars(v) : ""); }) : [el("td", {})]);
+  const nRight = hold ? Math.max(1, cols.length) : 3;
+  const ncols = 3 + nRight;
+  const moveCells = {}; // type id, "g:<id>" or "__other" → td
+  const fmtMove = (v) => (v ? `${v > 0 ? "Buy" : "Sell"} ${dollars(Math.abs(v))}` : "—");
+
+  // ---- rows ----
+  const rows = [];
+  const expander = (rowKey, name) => {
+    const open = openRows.has(rowKey);
+    const b = el("button", { class: "icon expander", "aria-expanded": String(open), "aria-label": `${name} settings`, title: "Settings" }, open ? "▾" : "▸");
+    b.onclick = () => { if (open) openRows.delete(rowKey); else openRows.add(rowKey); rerender(); };
+    return b;
+  };
+  const handle = (kind, id) => el("span", { class: "drag-handle", title: "Drag to reorder", "data-drag": `${kind}:${id}` }, "☰");
+  const nameInput = (value, label, focusKey, onSave) => {
+    const i = el("input", { class: "set-name", value, "aria-label": label, "data-focus": focusKey });
+    i.onchange = () => { const v = i.value.trim(); if (!v) { i.value = value; return; } if (v !== value) onSave(v); };
+    i.onkeydown = (e) => { if (e.key === "Enter") i.blur(); };
+    return i;
+  };
+  const delButton = (id, what, onDelete) => {
+    const b = el("button", { class: `danger-lite${armed === id ? " armed" : ""}` }, armed === id ? `Click again to delete this ${what}` : `Delete ${what}`);
+    b.onclick = () => {
+      if (armed !== id) { armed = id; rerender(); setTimeout(() => { if (armed === id) { armed = null; if (body.isConnected) rerender(); } }, 4000); return; }
+      armed = null;
+      onDelete();
+    };
+    return b;
+  };
+  const settingsRow = (rowKey, gid, ...content) => el("tr", { class: "dist-settings", "data-row": rowKey, "data-g": gid }, el("td", { colspan: String(ncols) }, el("div", { class: "set-box" }, content)));
+
+  m.groups.forEach((x, gi) => {
+    const g = x.g;
+    const color = SERIES_COLORS[gi % SERIES_COLORS.length];
+    const keys = new Set(x.types.filter((y) => y.on).flatMap((y) => y.t.funds));
+    const right = hold ? lineCells(keys, false)
+      : [targetCell("groups", alloc.groups, g, g.name, color, x.target, total),
+        el("td", { class: "num tgt-val" }, x.on ? dollars(x.target) : "—"),
+        (moveCells[`g:${g.id}`] = el("td", { class: "num move-cell", title: "Net for this category" }))];
+    rows.push(el("tr", { class: `dist-class${x.on ? "" : " off"}`, "data-row": `g:${g.id}`, "data-g": g.id, style: `--tint:color-mix(in srgb, ${color} 16%, #fff);--c:${color}` },
+      el("td", { class: "c-name" }, el("div", { class: "nm" }, expander(`g:${g.id}`, g.name), handle("g", g.id), el("span", { class: "cat-name", title: g.name }, g.name),
+        g.types.length ? null : el("span", { class: "muted hint" }, "no types yet: ▸ + Type"))),
+      el("td", { class: "num" }, dollars(x.value)),
+      el("td", { class: "num" }, x.on ? `${pct(x.value).toFixed(1)}%` : "—"),
+      right));
+    if (openRows.has(`g:${g.id}`)) {
+      const addType = el("button", {}, "+ Type");
+      addType.onclick = () => {
+        const id = newId("t");
+        openRows.add(`t:${id}`);
+        focusAfter = `name:t:${id}`;
+        save((a) => {
+          const gg = a.groups.find((y) => y.id === g.id);
+          const pcts = insertPct(gg.types.filter(isPct).map((y) => y.pct), gg.types.filter(isPct).length, STEP);
+          gg.types.push({ id, name: "New type", mode: "pct", pct: 0, usd: null, funds: [] });
+          setPcts(gg.types, pcts);
+        });
+      };
+      rows.push(settingsRow(`g:${g.id}`, g.id,
+        el("span", { class: "set-label" }, "Category"),
+        nameInput(g.name, "Category name", `name:g:${g.id}`, (v) => save((a) => { a.groups.find((y) => y.id === g.id).name = v; })),
+        addType,
+        delButton(g.id, "category", () => { openRows.delete(`g:${g.id}`); save((a) => { a.groups = a.groups.filter((y) => y.id !== g.id); fitStack(a.groups); }); }),
+        g.types.length ? el("span", { class: "muted" }, "Deleting it puts its types' funds in Other.") : null));
+    }
+    for (const y of x.types) {
+      const t = y.t;
+      const box = el("input", { type: "checkbox", class: "type-on", "aria-label": `Count ${t.name}`, title: "Untick to leave this type out of every total" });
+      box.checked = y.on;
+      box.onchange = () => save((a) => { const tt = findT(a, t.id).t; if (box.checked) delete tt.off; else tt.off = true; });
+      const right2 = hold ? lineCells(new Set(t.funds), true)
+        : [targetCell(`types:${g.id}`, g.types, t, t.name, color, y.target, x.target),
+          el("td", { class: "num tgt-val" }, y.on ? dollars(y.target) : "—"),
+          (moveCells[t.id] = el("td", { class: "num move-cell" }))];
+      rows.push(el("tr", { class: `dist-sub${y.on ? "" : " off"}${y.value || y.target ? "" : " empty"}`, "data-row": `t:${t.id}`, "data-g": g.id, style: `--c:${color}` },
+        el("td", { class: "c-name" }, el("div", { class: "nm" }, expander(`t:${t.id}`, t.name), handle("t", t.id), box,
+          el("span", { class: "type-name", title: t.funds.map((k) => catalog.get(k)?.label || k).join("\n") || "No funds yet" }, t.name))),
+        el("td", { class: "num" }, y.value ? dollars(y.value) : "—"),
+        el("td", { class: "num" }, y.on && y.value ? `${pct(y.value).toFixed(1)}%` : ""),
+        right2));
+      if (openRows.has(`t:${t.id}`)) {
+        const empty = Math.max(extraSlots[t.id] || 0, t.funds.length ? 0 : 1); // at least one picker
+        const slots = [...t.funds, ...Array(empty).fill("")];
+        const pickers = slots.map((key, i) => {
+          const s = el("select", { class: "fund-pick", "aria-label": `${t.name} fund ${i + 1}` },
+            el("option", { value: "" }, "— pick a fund —"),
+            [...catalog.values()].sort((a, b) => a.label.localeCompare(b.label)).map((f) => {
+              const o = owner.get(f.key);
+              const taken = !!o && f.key !== key; // already in a type (this one or another): can't count twice
+              return el("option", { value: f.key, disabled: taken || null, class: taken ? "taken" : null }, fundText(f) + (taken ? ` (in ${o.name})` : ""));
+            }));
+          s.value = key;
+          s.onchange = () => save((a) => {
+            const tt = findT(a, t.id).t;
+            if (key) { if (s.value) tt.funds[tt.funds.indexOf(key)] = s.value; else tt.funds = tt.funds.filter((k) => k !== key); }
+            else if (s.value) { tt.funds.push(s.value); extraSlots[t.id] = Math.max(0, empty - 1); }
+          });
+          const rm = el("button", { class: "icon", "aria-label": `Remove ${t.name} fund ${i + 1}`, title: "Remove this fund (it goes back to Other)" }, "✕");
+          rm.onclick = () => {
+            if (key) save((a) => { const tt = findT(a, t.id).t; tt.funds = tt.funds.filter((k) => k !== key); });
+            else { extraSlots[t.id] = Math.max(0, empty - 1); rerender(); }
+          };
+          return el("div", { class: "fund-slot" }, s, key || slots.length > 1 ? rm : null);
+        });
+        const add = el("button", { class: "icon add-fund", "aria-label": `Add a fund to ${t.name}`, title: "Add another fund" }, "+");
+        add.onclick = () => { extraSlots[t.id] = empty + 1; rerender(); };
+        rows.push(settingsRow(`t:${t.id}`, g.id,
+          el("div", { class: "row" }, el("span", { class: "set-label" }, "Type"),
+            nameInput(t.name, "Type name", `name:t:${t.id}`, (v) => save((a) => { findT(a, t.id).t.name = v; })),
+            delButton(t.id, "type", () => { openRows.delete(`t:${t.id}`); save((a) => { const f = findT(a, t.id); f.g.types.splice(f.i, 1); fitStack(f.g.types); }); })),
+          el("div", { class: "fund-list" }, el("span", { class: "set-label" }, "Funds"), pickers, add)));
+      }
+    }
+  });
+
+  // Other: every fund that isn't in a type (no target, not draggable; its funds are only listed)
+  {
+    const o = m.other;
+    const box = el("input", { type: "checkbox", class: "type-on", "aria-label": "Count Other", title: "Untick to leave these funds out of every total" });
+    box.checked = o.on;
+    box.onchange = () => save((a) => { if (box.checked) delete a.otherOff; else a.otherOff = true; });
+    const right = hold ? lineCells(new Set(o.funds), false)
+      : [el("td", { class: "muted tgt" }, o.funds.length ? "No target: put these funds in a type" : ""), el("td", { class: "num tgt-val" }, "—"), (moveCells.__other = el("td", { class: "num move-cell" }))];
+    rows.push(el("tr", { class: `dist-class other${o.on ? "" : " off"}`, "data-row": "other", style: `--tint:#f1f2f5;--c:${OTHER_COLOR}` },
+      el("td", { class: "c-name" }, el("div", { class: "nm" }, expander("other", "Other"), el("span", { class: "drag-spacer" }), box, el("span", { class: "cat-name" }, "Other"),
+        el("span", { class: "muted hint" }, `${o.funds.length} fund${o.funds.length === 1 ? "" : "s"} not in a type`))),
+      el("td", { class: "num" }, o.value ? dollars(o.value) : "—"),
+      el("td", { class: "num" }, o.on && o.value ? `${pct(o.value).toFixed(1)}%` : ""),
+      right));
+    if (openRows.has("other")) {
+      const list = o.funds.map((k) => catalog.get(k)).sort((a, b) => b.cents - a.cents);
+      rows.push(settingsRow("other", "",
+        el("span", { class: "set-label" }, "Funds not in any type"),
+        list.length ? el("ul", { class: "other-funds" }, list.map((f) => el("li", {}, f.label, el("span", { class: "muted" }, ` · ${dollars(f.cents)} · ${[...f.where].join(", ")}`))))
+          : el("span", { class: "muted" }, "None: every fund is in a type."),
+        list.length ? el("span", { class: "muted" }, "Add one to a type (open the type's ▸) and it leaves this list.") : null));
+    }
+  }
+
+  // ---- Sell / buy, from one "Total to move" ----
+  const amt = el("input", { class: "nw-input", inputmode: "decimal", value: moveAmount, placeholder: full.needed ? dollars(full.needed).replace("$", "") : "0", "aria-label": "Total to move" });
+  const moveNote = el("span", { class: "muted" });
+  const drawMoves = () => {
+    const raw = moveAmount.trim();
+    const cents = raw ? parseMoneyInput(raw) : null;
+    if (raw && cents == null) { moveNote.textContent = "That isn't an amount."; moveNote.className = "bad"; return; }
+    const p = rebalance(values, goals, cents);
+    const paint = (td, v) => { if (!td) return; td.textContent = fmtMove(v); td.className = `num move-cell ${v > 0 ? "good" : v < 0 ? "bad" : "muted"}`; };
+    for (const x of m.groups) {
+      for (const y of x.types) paint(moveCells[y.t.id], y.on ? p.moves[y.t.id] : 0);
+      paint(moveCells[`g:${x.g.id}`], x.types.reduce((a, y) => a + (y.on ? p.moves[y.t.id] : 0), 0));
+    }
+    paint(moveCells.__other, p.moves.__other || 0);
+    moveNote.className = "muted";
+    moveNote.textContent = !p.needed ? "Everything is on target."
+      : cents == null ? `Blank = a full rebalance: ${dollars(p.needed)} moves.`
+      : cents > p.needed ? `Only ${dollars(p.needed)} needs to move to reach the target; showing that.`
+      : `${dollars(p.amount)} sold, ${dollars(p.amount)} bought, each in proportion to how far it is from its target.`;
+  };
+  amt.oninput = () => { moveAmount = amt.value; drawMoves(); };
+  if (!hold) drawMoves();
 
   const toggle = el("div", { class: "seg" }, [["distribution", "Distribution"], ["holdings", "Holdings"]].map(([k, t]) => {
     const b = el("button", { class: `seg-btn${distView === k ? " on" : ""}`, "aria-pressed": String(distView === k) }, t);
-    b.onclick = () => { distView = k; try { localStorage.setItem(DIST_VIEW_KEY, k); } catch (_) {} rerender(); };
+    b.onclick = () => { if (distView === k) return; distView = k; try { localStorage.setItem(DIST_VIEW_KEY, k); } catch (_) {} rerender(); };
     return b;
   }));
+  const addCat = el("button", { title: "Add a category (it starts at 5%; the others make room)" }, "+ Category");
+  addCat.onclick = () => {
+    const id = newId("g");
+    openRows.add(`g:${id}`);
+    focusAfter = `name:g:${id}`;
+    save((a) => {
+      const pcts = insertPct(a.groups.filter(isPct).map((g) => g.pct), a.groups.filter(isPct).length, STEP);
+      a.groups.push({ id, name: "New category", mode: "pct", pct: 0, usd: null, types: [] });
+      setPcts(a.groups, pcts);
+    });
+  };
 
-  const groups = [...CLASSES.map((c) => ({ ...c, subs: subs.filter((x) => x.cls === c.id) })),
-    ...(bySub[UNCLASSIFIED] ? [{ id: UNCLASSIFIED, name: "Unclassified", subs: [] }] : [])];
-  const swatch = (id) => el("span", { class: "sc-swatch", style: `background:${CLASS_COLORS[id]}` });
-  const holds = (sub) => pos.filter((p) => p.sub === sub && p.cents > 0).sort((a, b) => b.cents - a.cents).slice(0, 3)
-    .map((p) => { const line = L.find((l) => l.id === p.lineId)?.name || ""; return p.fixed || p.key.startsWith("ACCOUNT:") ? line : `${p.symbol || p.name} (${line})`; }).join(", ");
-
-  let table, controls = null;
-  if (distView === "distribution") {
-    // ---- now vs target per type, and what to sell / buy ----
-    const amt = el("input", { class: "nw-input", inputmode: "decimal", value: moveAmount, placeholder: full.needed ? dollars(full.needed).replace("$", "") : "0", "aria-label": "Total to move" });
-    const moveNote = el("span", { class: "muted" });
-    const moveCells = {}; // type id or "cls:<class id>" -> td
-    const rows = [];
-    for (const g of groups) {
-      if (g.id === UNCLASSIFIED) {
-        rows.push(el("tr", { class: "dist-class unclassified" }, el("td", {}, swatch(UNCLASSIFIED), "Unclassified"),
-          el("td", { class: "num" }, dollars(bySub[UNCLASSIFIED])), el("td", { class: "num" }, `${pct(bySub[UNCLASSIFIED]).toFixed(1)}%`),
-          el("td", { colspan: 3, class: "muted" }, "Not counted toward the targets: pick a type for these funds under Funds below.")));
-        continue;
-      }
-      const tSum = g.subs.reduce((a, x) => a + full.targets[x.id], 0);
-      const pSum = Math.round(g.subs.reduce((a, x) => a + (+tPcts[x.id] || 0), 0) * 10) / 10;
-      moveCells[`cls:${g.id}`] = el("td", { class: "num move-cell" });
-      rows.push(el("tr", { class: "dist-class" },
-        el("td", {}, swatch(g.id), g.name),
-        el("td", { class: "num" }, dollars(byClass[g.id])),
-        el("td", { class: "num" }, `${pct(byClass[g.id]).toFixed(1)}%`),
-        el("td", {}),
-        el("td", { class: "num target-cell muted" }, `${pSum}% · ${dollars(tSum)}`),
-        moveCells[`cls:${g.id}`]));
-      for (const x of g.subs) {
-        const v = bySub[x.id], cur = pct(v);
-        const tCents = full.targets[x.id], tPct = total ? (tCents / total) * 100 : 0;
-        const p = +tPcts[x.id] || 0, fixed = +tDollars[x.id] || 0;
-        const tp = el("input", { class: "nw-input pct", inputmode: "decimal", value: String(p), "aria-label": `${x.name} target %` });
-        tp.onchange = () => {
-          const n = Number(tp.value || 0);
-          if (!(n >= 0 && n <= 100)) { tp.value = String(p); return; }
-          saveTargets((next) => { next.subTargets[x.id] = n; });
-        };
-        const td = el("input", { class: "nw-input dollars", inputmode: "decimal", value: fixed ? String(fixed / 100) : "", placeholder: "0", "aria-label": `${x.name} target $` });
-        td.onchange = () => {
-          const cents = td.value.trim() ? parseMoneyInput(td.value) : 0;
-          if (cents == null) { ctx.setStatus(`"${td.value}" isn't an amount.`, "bad"); td.value = fixed ? String(fixed / 100) : ""; return; }
-          saveTargets((next) => { if (cents) next.subTargetDollars[x.id] = cents; else delete next.subTargetDollars[x.id]; });
-        };
-        const bar = el("div", { class: "alloc-bar", title: `${cur.toFixed(1)}% now, target ${tPct.toFixed(1)}%` },
-          el("div", { class: "alloc-fill", style: `width:${Math.min(100, cur)}%;background:${CLASS_COLORS[g.id]}` }),
-          el("div", { class: "alloc-target", style: `left:${Math.min(100, tPct)}%` }));
-        moveCells[x.id] = el("td", { class: "num move-cell", title: `Held in: ${holds(x.id) || "nothing yet"}` });
-        rows.push(el("tr", { class: `dist-sub${v || p || fixed ? "" : " empty"}` },
-          el("td", { class: "mx-sub" }, x.name),
-          el("td", { class: "num" }, v ? dollars(v) : "—"),
-          el("td", { class: "num" }, v ? `${cur.toFixed(1)}%` : ""),
-          el("td", { class: "alloc-cell" }, bar),
-          el("td", { class: "num target-cell" },
-            el("span", { class: "target-inputs" }, "$", td, " + ", tp, "%"),
-            tCents ? el("div", { class: "muted target-val" }, `= ${dollars(tCents)} (${tPct.toFixed(1)}%)`) : null),
-          moveCells[x.id]));
-      }
-    }
-    const fmtMove = (m) => (m ? `${m > 0 ? "Buy" : "Sell"} ${dollars(Math.abs(m))}` : "—");
-    const drawMoves = () => {
-      const raw = moveAmount.trim();
-      const cents = raw ? parseMoneyInput(raw) : null;
-      if (raw && cents == null) { moveNote.textContent = "That isn't an amount."; moveNote.className = "bad"; return; }
-      const p = plan(cents);
-      for (const g of groups) {
-        if (g.id === UNCLASSIFIED) continue;
-        for (const x of g.subs) { const m = p.moves[x.id]; moveCells[x.id].textContent = fmtMove(m); moveCells[x.id].className = `num move-cell ${m > 0 ? "good" : m < 0 ? "bad" : "muted"}`; }
-        const net = g.subs.reduce((a, x) => a + p.moves[x.id], 0);
-        const td = moveCells[`cls:${g.id}`];
-        td.textContent = fmtMove(net);
-        td.className = `num move-cell ${net > 0 ? "good" : net < 0 ? "bad" : "muted"}`;
-        td.title = "Net for this category";
-      }
-      moveNote.className = "muted";
-      moveNote.textContent = !p.needed ? "Everything is on target."
-        : cents == null ? `Blank = a full rebalance: ${dollars(p.needed)} moves.`
-        : cents > p.needed ? `Only ${dollars(p.needed)} needs to move to reach the target; showing that.`
-        : `${dollars(p.amount)} sold, ${dollars(p.amount)} bought, each in proportion to how far it is from its target.`;
-    };
-    amt.oninput = () => { moveAmount = amt.value; drawMoves(); };
-    drawMoves();
-    controls = el("div", { class: "row move-row" }, el("span", {}, "Total to move $"), amt, moveNote);
-    table = el("table", { class: "nw-table alloc" },
-      el("thead", {}, el("tr", {}, el("th", {}, "Type"), el("th", { class: "num" }, "Value"), el("th", { class: "num" }, "Now"), el("th", {}, "Now vs target"),
-        el("th", { class: "num", title: "A fixed dollar amount, plus a percent of what's left after all the fixed amounts" }, "Target ($ + % of the rest)"), el("th", { class: "num" }, "Sell / buy"))),
-      el("tbody", {}, rows));
-  } else {
-    // ---- holdings: each type per line ----
-    const cols = L.filter((l) => pos.some((p) => p.lineId === l.id));
-    const cell = (sub, lineId) => pos.filter((p) => p.sub === sub && (!lineId || p.lineId === lineId)).reduce((a, p) => a + p.cents, 0);
-    const rows = [];
-    for (const g of groups) {
-      const typeRows = g.id === UNCLASSIFIED ? [{ id: UNCLASSIFIED, name: "Unclassified" }] : g.subs;
-      const classCell = (lineId) => typeRows.reduce((a, x) => a + cell(x.id, lineId), 0);
-      rows.push(el("tr", { class: `mx-class${g.id === UNCLASSIFIED ? " unclassified" : ""}` }, el("td", {}, swatch(g.id), g.name),
-        cols.map((l) => { const v = classCell(l.id); return el("td", { class: "num" }, v ? dollars(v) : ""); }),
-        el("td", { class: "num" }, dollars(classCell())), el("td", { class: "num" }, `${pct(classCell()).toFixed(1)}%`)));
-      if (g.id === UNCLASSIFIED) continue;
-      for (const x of typeRows) rows.push(el("tr", {}, el("td", { class: "mx-sub" }, x.name),
-        cols.map((l) => { const v = cell(x.id, l.id); return el("td", { class: `num${v ? " mx-has" : ""}` }, v ? dollars(v) : ""); }),
-        el("td", { class: "num" }, cell(x.id) ? dollars(cell(x.id)) : "—"), el("td", { class: "num muted" }, cell(x.id) ? `${pct(cell(x.id)).toFixed(1)}%` : "")));
-    }
-    table = el("div", { class: "table-scroll" }, el("table", { class: "nw-table matrix" },
-      el("thead", {}, el("tr", {}, el("th", {}, "Type"), cols.map((l) => el("th", { class: "num" }, l.name)), el("th", { class: "num" }, "Total"), el("th", { class: "num" }, "% of total"))),
-      el("tbody", {}, rows)));
-  }
+  const head = el("tr", {}, el("th", { class: "c-name" }, "Type"), el("th", { class: "num" }, "Value"), el("th", { class: "num" }, "Now"),
+    hold ? (cols.length ? cols.map((l) => el("th", { class: "num", title: l.name }, l.name)) : el("th", {}, ""))
+      : [el("th", { class: "tgt", title: "A category's slider is its share of the total; a type's is its share of its category. Each list adds up to 100%." }, "Target"),
+        el("th", { class: "num" }, "Target $"), el("th", { class: "num" }, "Sell / buy")]);
+  const colgroup = el("colgroup", {}, el("col", { class: "c-name" }), el("col", { class: "c-val" }), el("col", { class: "c-now" }),
+    hold ? Array.from({ length: nRight }, () => el("col", { class: "c-line" })) : [el("col", { class: "c-tgt" }), el("col", { class: "c-tgtv" }), el("col", { class: "c-move" })]);
+  const tbody = el("tbody", {}, rows);
+  const table = el("table", { class: `nw-table alloc ${hold ? "view-hold" : "view-dist"}`, style: hold ? `min-width:${480 + 120 * nRight}px` : null }, colgroup, el("thead", {}, head), tbody);
+  wireDrag(tbody, save);
+  const scroller = el("div", { class: "table-scroll" }, table);
 
   body.append(el("div", { class: "card" },
     el("div", { class: "row", style: "justify-content:space-between" },
       el("div", {}, el("div", { class: "muted" }, "Distributed"), el("div", { class: "nw-total" }, dollars(total))),
-      el("div", { class: "row", style: "gap:14px" },
-        el("label", { class: "row", style: "margin:0", title: "Your home is usually left out of an investment allocation" }, incl, `Include home equity${homeV != null ? ` (${dollars(homeV)})` : ""}`),
-        toggle)),
-    controls,
-    table,
-    distView === "distribution" && Math.abs(tsum - 100) > 0.05 ? el("div", { class: "warn", style: "margin-top:6px" }, `Target percents add up to ${tsum}%, not 100%; they're scaled to cover what's left after the fixed amounts.`) : null));
+      el("div", { class: "row", style: "gap:10px" }, addCat, toggle)),
+    // kept (just hidden) in the Holdings view so the rows don't move when you switch
+    el("div", { class: "row move-row", style: hold ? "visibility:hidden" : null }, el("span", {}, "Total to move $"), amt, moveNote),
+    scroller,
+    el("div", { class: "muted dist-help" }, "▸ settings and funds · ☰ drag to reorder (a type can move to another category) · checkbox: leave a type out · $: a fixed amount instead of a percent")));
+  scroller.scrollLeft = scrollX;
 
-  // ---- funds: pick each one's type (collapsed until opened) ----
-  const funds = new Map();
-  for (const p of pos) {
-    if (p.fixed || p.key.startsWith("ACCOUNT:") || p.key.startsWith("LINE:")) continue;
-    const f = funds.get(p.key) || { key: p.key, name: p.name, symbol: p.symbol, sub: p.sub, cents: 0, where: new Set() };
-    f.cents += p.cents;
-    f.where.add(L.find((l) => l.id === p.lineId)?.name || "");
-    funds.set(p.key, f);
+  body.append(fundHistoryCard(accts));
+  if (focusAfter) {
+    const f = body.querySelector(`[data-focus="${focusAfter}"]`);
+    focusAfter = null;
+    if (f) { f.focus(); if (f.classList.contains("set-name")) f.select(); }
   }
-  const list = [...funds.values()];
-  const frows = list.sort((a, b) => (a.sub === UNCLASSIFIED ? -1 : 0) - (b.sub === UNCLASSIFIED ? -1 : 0) || b.cents - a.cents).map((f) => {
-    const sel = el("select", { "aria-label": `${f.name} class` },
-      el("option", { value: UNCLASSIFIED }, "Unclassified"),
-      CLASSES.map((c) => el("optgroup", { label: c.name }, SUBCLASSES.filter((x) => x.cls === c.id && x.id !== "home").map((x) => el("option", { value: x.id }, x.name)))));
-    sel.value = f.sub;
-    sel.onchange = () => { const next = structuredClone(nw); next.classes[f.key] = sel.value; commit(next); rerender(); };
-    return el("tr", { class: f.sub === UNCLASSIFIED ? "unclassified" : "" },
-      el("td", {}, f.symbol && f.symbol !== f.name ? el("b", {}, `${f.symbol} `) : null, f.name),
-      el("td", { class: "muted" }, [...f.where].join(", ")),
-      el("td", { class: "num" }, dollars(f.cents)),
-      el("td", {}, sel));
+}
+
+/** A fund's name for lists and pickers. */
+function fundLabel(p, accts) {
+  if (p.key.startsWith("ACCOUNT:")) { const a = accts.get(p.accountId); return a ? `${accountLabel(a)}${a.last4 ? ` …${a.last4}` : ""}` : p.key.slice(8); }
+  if (p.key === "CASH") return "Uninvested cash";
+  return p.symbol && p.symbol !== p.name ? `${p.symbol} · ${p.name}` : p.name;
+}
+
+/**
+ * Drag and drop of rows by their ☰. A category lands before the category it's dropped on (or after it,
+ * when dropped on one of its types). A type lands before / after the type it's dropped on, or first in a
+ * category when dropped on that category's row.
+ */
+function wireDrag(tbody, save) {
+  let mark = null;
+  const clear = () => { mark?.classList.remove("drop-before", "drop-after"); mark = null; };
+  const groupRows = (gid) => [...tbody.querySelectorAll(`tr[data-g="${gid}"]`)];
+  /** Where the dragged row would land with the pointer over `tr`: { row, pos, place } or null. */
+  const target = (tr, e) => {
+    const key = tr?.dataset.row;
+    if (!key || key === "other" || !dragging) return null;
+    const r = tr.getBoundingClientRect();
+    const upper = e.clientY < r.top + r.height / 2;
+    const gid = tr.dataset.g;
+    if (dragging.kind === "g") {
+      if (gid === dragging.id) return null;
+      return key === `g:${gid}` && upper ? { row: tr, pos: "before", place: { before: gid } } : { row: groupRows(gid).at(-1), pos: "after", place: { after: gid } };
+    }
+    if (key.startsWith("g:")) return { row: tr, pos: "after", place: { g: gid, first: true } };
+    const tid = key.slice(2);
+    if (tid === dragging.id) return null;
+    const settings = tr.classList.contains("dist-settings");
+    return { row: tr, pos: upper && !settings ? "before" : "after", place: { g: gid, t: tid, after: !upper || settings } };
+  };
+  tbody.addEventListener("pointerdown", (e) => {
+    const h = e.target.closest?.("[data-drag]");
+    if (h) h.closest("tr").draggable = true;
   });
-  const nUn = list.filter((f) => f.sub === UNCLASSIFIED).length;
-  const det = el("details", { class: "card funds", open: fundsOpen || null },
-    el("summary", {}, el("b", {}, `Funds (${list.length})`), el("span", { class: nUn ? "warn" : "muted" }, nUn ? ` · ${nUn} to classify` : " · known funds are typed automatically; change any here")),
-    el("table", { class: "nw-table" }, el("thead", {}, el("tr", {}, el("th", {}, "Fund"), el("th", {}, "Held in"), el("th", { class: "num" }, "Value"), el("th", {}, "Type"))), el("tbody", {}, frows)));
-  det.addEventListener("toggle", () => { fundsOpen = det.open; });
-  body.append(det);
+  // a click on ☰ that didn't become a drag: the row mustn't stay draggable (it would steal a slider drag)
+  tbody.addEventListener("pointerup", () => { for (const tr of tbody.querySelectorAll("tr[draggable]")) tr.draggable = false; });
+  tbody.addEventListener("dragstart", (e) => {
+    const tr = e.target.closest?.("tr");
+    const h = tr?.querySelector("[data-drag]");
+    if (!h || !tr.draggable) return;
+    const [kind, id] = h.dataset.drag.split(":");
+    dragging = { kind, id };
+    if (e.dataTransfer) { e.dataTransfer.effectAllowed = "move"; try { e.dataTransfer.setData("text/plain", id); } catch (_) {} }
+    tr.classList.add("dragging");
+  });
+  tbody.addEventListener("dragover", (e) => {
+    const t = target(e.target.closest?.("tr"), e);
+    clear();
+    if (!t) return;
+    e.preventDefault();
+    mark = t.row;
+    mark.classList.add(t.pos === "before" ? "drop-before" : "drop-after");
+  });
+  tbody.addEventListener("dragleave", (e) => { if (!tbody.contains(e.relatedTarget)) clear(); });
+  tbody.addEventListener("dragend", () => {
+    clear();
+    for (const tr of tbody.querySelectorAll("tr[draggable]")) { tr.draggable = false; tr.classList.remove("dragging"); }
+    dragging = null;
+  });
+  tbody.addEventListener("drop", (e) => {
+    const t = target(e.target.closest?.("tr"), e);
+    clear();
+    const drag = dragging;
+    dragging = null;
+    if (!t || !drag) return;
+    e.preventDefault();
+    save((a) => moveRow(a, drag, t.place));
+  });
+}
+
+/**
+ * Applies a drop to the allocation. A type moved to another category comes in there at 5% (the others make
+ * room, keeping their ratios), and the ones it left grow back to 100%, keeping theirs; both in 5% steps.
+ */
+function moveRow(a, drag, place) {
+  if (drag.kind === "g") {
+    const [g] = a.groups.splice(a.groups.findIndex((x) => x.id === drag.id), 1);
+    const j = a.groups.findIndex((x) => x.id === (place.before || place.after));
+    a.groups.splice(place.before ? j : j + 1, 0, g);
+    return;
+  }
+  const src = a.groups.find((g) => g.types.some((t) => t.id === drag.id));
+  const [t] = src.types.splice(src.types.findIndex((x) => x.id === drag.id), 1);
+  const dst = a.groups.find((g) => g.id === place.g);
+  const at = place.first ? 0 : dst.types.findIndex((x) => x.id === place.t) + (place.after ? 1 : 0);
+  if (src === dst) { dst.types.splice(at, 0, t); return; }
+  fitStack(src.types);
+  if (!isPct(t)) { dst.types.splice(at, 0, t); return; }
+  const pcts = insertPct(dst.types.filter(isPct).map((x) => x.pct), dst.types.slice(0, at).filter(isPct).length, STEP);
+  dst.types.splice(at, 0, t);
+  setPcts(dst.types, pcts);
+}
+
+/** Every saved balance of every fund, per account, newest first (collapsed until opened). */
+function fundHistoryCard(accts) {
+  const name = (h) => (h.a ? accountLabel(h.a) : h.accountId);
+  const hist = fundHistory(snaps).map((h) => ({ ...h, a: accts.get(h.accountId) })).sort((x, y) => name(x).localeCompare(name(y)));
+  const MAX = 12;
+  const width = Math.min(MAX, Math.max(1, ...hist.map((h) => h.dates.length)));
+  const rows = [];
+  for (const h of hist) {
+    const dates = h.dates.slice(0, MAX);
+    rows.push(el("tr", { class: "fh-acct" }, el("td", {}, `${name(h)}${h.a?.last4 ? ` …${h.a.last4}` : ""}`),
+      Array.from({ length: width }, (_, i) => el("td", { class: "num" }, dates[i] ? fmtDate(dates[i]) : ""))));
+    for (const f of h.funds) {
+      rows.push(el("tr", {}, el("td", { class: "fh-fund" }, f.symbol && f.symbol !== f.name ? el("b", {}, `${f.symbol} `) : null, f.name),
+        Array.from({ length: width }, (_, i) => el("td", { class: "num" }, dates[i] && f.values[dates[i]] != null ? dollars(f.values[dates[i]]) : ""))));
+    }
+  }
+  const nFunds = hist.reduce((a, h) => a + h.funds.length, 0);
+  const nSaves = hist.reduce((a, h) => a + h.dates.length, 0);
+  const det = el("details", { class: "card funds", open: historyOpen || null },
+    el("summary", {}, el("b", {}, `Fund history (${nFunds})`), el("span", { class: "muted" }, ` · every balance the extension saved, newest first (${nSaves} saves; one per account per day)`)),
+    hist.length ? el("div", { class: "table-scroll" }, el("table", { class: "nw-table fund-history" }, el("tbody", {}, rows)))
+      : el("div", { class: "muted" }, "Nothing saved yet: save balances from the extension."));
+  det.addEventListener("toggle", () => { historyOpen = det.open; });
+  return det;
 }

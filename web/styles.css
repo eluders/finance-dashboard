@@ -381,15 +381,6 @@ tr.formula-row .formula-name::before { content: "="; color: var(--muted); font-w
 .sc-tip-name { flex: 1; }
 .sc-tip-val { font-variant-numeric: tabular-nums; }
 .sc-tip-total { border-top: 1px solid var(--line); margin-top: 4px; padding-top: 4px; font-weight: 600; }
-.alloc-cell { width: 34%; }
-.alloc-bar { position: relative; height: 12px; background: #eef0f3; border-radius: 4px; }
-.alloc-fill { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 4px; }
-.alloc-target { position: absolute; top: -4px; bottom: -4px; width: 2px; margin-left: -1px; background: #1d1d1f; border-radius: 1px; }
-.nw-table tr.unclassified td { background: #fff8ec; }
-.matrix th, .matrix td { white-space: nowrap; }
-.matrix tr.mx-class td { font-weight: 600; background: #fafbfc; border-top: 1px solid var(--line); }
-.matrix td.mx-sub { padding-left: 26px; }
-.matrix td.mx-has { background: #eef6ee; }
 
 /* a custom page: four months, sized for a phone */
 .sum-tables.compact col.c-label { width: 40%; }
@@ -409,18 +400,87 @@ table.summary.compact th.cur-month { color: var(--fg); }
   .sum-tables.compact table.summary td, .sum-tables.compact table.summary th { padding-left: 4px; padding-right: 4px; }
 }
 
-/* Distribution: target = $ + %, and the sell/buy column */
-.nw-input.dollars { width: 90px; }
-.target-cell { white-space: nowrap; }
-.target-inputs { display: inline-flex; align-items: center; gap: 3px; }
-.target-val { font-size: 11px; margin-top: 2px; }
+/* Distribution */
+.nw-input.dollars { width: 110px; }
 .move-row { margin: 10px 0 2px; }
 .move-cell { white-space: nowrap; font-weight: 600; }
-
-/* Distribution: category rows are sums, type rows carry the bars and targets */
-table.alloc tr.dist-class td { font-weight: 600; background: #fafbfc; border-top: 1px solid var(--line); }
-table.alloc tr.dist-sub td.mx-sub { padding-left: 26px; }
-table.alloc tr.dist-sub.empty td { color: var(--faint); }
 .table-scroll { overflow-x: auto; margin-top: 8px; }
 details.funds > summary { cursor: pointer; padding: 2px 0; }
 details.funds[open] > summary { margin-bottom: 6px; }
+
+/* Distribution: one table; Type / Value / Now stay put (and pinned when it scrolls sideways), the columns to
+   their right switch between the two views; every row has a fixed height so nothing moves on a switch */
+table.alloc { table-layout: fixed; width: 100%; margin-top: 4px; }
+table.alloc col.c-name { width: 300px; }
+table.alloc col.c-val { width: 110px; }
+table.alloc col.c-now { width: 70px; }
+table.alloc col.c-tgtv { width: 110px; }
+table.alloc col.c-move { width: 130px; }
+table.alloc col.c-line { width: 120px; }
+table.alloc th, table.alloc td { background: #fff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+table.alloc tr > .c-name { position: sticky; left: 0; z-index: 1; }
+table.alloc tr > :nth-child(2):not(:only-child) { position: sticky; left: 300px; z-index: 1; }
+table.alloc tr > :nth-child(3) { position: sticky; left: 410px; z-index: 1; box-shadow: inset -1px 0 0 var(--line); }
+table.alloc tr.dist-class > td { height: 48px; background: var(--tint); font-size: 15px; font-weight: 700; border-top: 3px solid #fff; border-bottom: 0; }
+table.alloc tr.dist-class > td.c-name { box-shadow: inset 5px 0 0 var(--c); padding-left: 10px; }
+table.alloc tr.dist-class .cat-name { letter-spacing: -.005em; }
+table.alloc tr.dist-sub > td { height: 38px; }
+table.alloc tr.dist-sub .nm { padding-left: 22px; }
+table.alloc tr.dist-sub.empty > td.num { color: var(--faint); }
+table.alloc tr.off > td { color: var(--faint); }
+table.alloc tr.off .stk, table.alloc tr.off .usd-box { opacity: .45; }
+table.alloc td.mx-has { background: #eef6ee; }
+.nm { display: flex; align-items: center; gap: 5px; min-width: 0; }
+.cat-name, .type-name { overflow: hidden; text-overflow: ellipsis; }
+.nm .hint { font-size: 11px; font-weight: 400; margin-left: 4px; }
+.nm .drag-handle { padding: 0 2px; }
+.drag-spacer { display: inline-block; width: 15px; }
+.expander { border: 0; background: transparent; color: var(--muted); width: 20px; padding: 0; font-size: 17px; line-height: 1; }
+.expander:hover { color: var(--fg); }
+.type-on { margin: 0; }
+table.alloc tr.dragging { opacity: .45; }
+table.alloc tr.drop-before > td { border-top: 2px solid var(--accent); }
+table.alloc tr.drop-after > td { border-bottom: 2px solid var(--accent); }
+/* targets: "$" toggle + stacked slider (bands edge to edge, a notch every 5%) or a fixed amount */
+.tgt-in { display: flex; align-items: center; gap: 10px; padding-right: 8px; }
+.usd-toggle { flex: none; width: 22px; height: 22px; padding: 0; border-radius: 50%; font-size: 11px; font-weight: 700; color: var(--muted); }
+.usd-toggle.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+.usd-box { display: flex; align-items: center; gap: 4px; font-size: 13px; font-weight: 600; }
+.stk { position: relative; flex: 1; height: 22px; border-radius: 5px; background: #f1f2f5; }
+/* a notch every 5%, drawn over the bands (top and bottom edges; taller at every 25%) */
+.stk::after { content: ""; position: absolute; inset: 0; pointer-events: none; z-index: 1; border-radius: 5px;
+  background-image: repeating-linear-gradient(to right, rgba(30, 35, 50, .45) 0 1px, transparent 1px 25%),
+    repeating-linear-gradient(to right, rgba(30, 35, 50, .28) 0 1px, transparent 1px 5%),
+    repeating-linear-gradient(to right, rgba(30, 35, 50, .28) 0 1px, transparent 1px 5%);
+  background-size: 100% 7px, 100% 4px, 100% 4px; background-position: left bottom, left bottom, left top; background-repeat: no-repeat; }
+.stk-band { position: absolute; top: 0; bottom: 0; border-radius: 4px; background: color-mix(in srgb, var(--c) 40%, #fff);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--c) 75%, #fff); display: flex; align-items: center; justify-content: center; }
+.stk-band.zero { box-shadow: none; }
+.stk-lab { font-size: 11px; font-weight: 700; color: #1d1d1f; position: relative; z-index: 2; }
+.stk-band.narrow .stk-lab { position: absolute; left: calc(100% + 9px); color: var(--muted); }
+.stk-band.zero .stk-lab { left: 9px; }
+.stk-thumb { position: absolute; top: -3px; bottom: -3px; width: 10px; margin-left: -5px; border-radius: 4px; background: #1d1d1f;
+  border: 2px solid #fff; box-shadow: 0 1px 3px rgba(0, 0, 0, .35); cursor: ew-resize; touch-action: none; z-index: 2; }
+.stk-thumb:hover, .stk-thumb.active { background: var(--accent); }
+.stk-thumb:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+table.alloc td.tgt { overflow: visible; }
+.tgt-val { color: var(--muted); }
+/* a row's settings (▸) */
+table.alloc tr.dist-settings > td { background: #f8f9fb; padding: 10px 12px 12px 48px; white-space: normal; border-bottom: 1px solid var(--line); }
+.set-box { display: flex; flex-wrap: wrap; gap: 8px 10px; align-items: center; font-size: 13px; font-weight: 400; }
+.set-label { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
+.set-name { width: 220px; }
+.fund-list { display: flex; flex-direction: column; gap: 6px; align-items: flex-start; width: 100%; }
+.fund-slot { display: flex; gap: 6px; align-items: center; }
+.fund-pick { width: 480px; max-width: 70vw; }
+option.taken { color: #b9bcc4; }
+.add-fund { font-size: 14px; padding: 1px 9px; }
+.danger-lite { color: var(--bad); }
+.danger-lite.armed { background: var(--bad); border-color: var(--bad); color: #fff; }
+.other-funds { margin: 0; padding-left: 18px; width: 100%; }
+.dist-help { font-size: 11px; margin-top: 8px; }
+/* every saved fund balance */
+.fund-history td { white-space: nowrap; }
+.fund-history tr.fh-acct td { font-weight: 600; color: var(--muted); background: #fafbfc; border-top: 1px solid var(--line); }
+.fund-history tr.fh-acct td:first-child { color: var(--fg); }
+.fund-history td.fh-fund { padding-left: 22px; }
