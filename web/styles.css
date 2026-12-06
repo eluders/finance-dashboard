@@ -411,7 +411,6 @@ details.funds[open] > summary { margin-bottom: 6px; }
 /* Distribution: categories → subcategories; the left part of a row opens its settings, the grip at the
    right end drags it; each target is "% | $" plus a stacked slider (or an amount) */
 .dist-top { display: flex; align-items: flex-end; gap: 28px; flex-wrap: wrap; margin-bottom: 14px; }
-.dist-top > button { margin-left: auto; }
 .dist-kicker { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
 .move-box { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding-bottom: 4px; }
 .money-in { display: inline-flex; align-items: center; gap: 3px; font-weight: 600; }
@@ -463,24 +462,29 @@ table.alloc tr.dist-class > td.other-note { font-size: 13px; font-weight: 400; }
 .usd-box { display: flex; align-items: center; gap: 4px; font-size: 13px; font-weight: 600; }
 /* stacked sliders; a notch every 5% (stronger every 25%) */
 .stk { position: relative; flex: 1; }
-.stk::after { content: ""; position: absolute; left: 0; right: 0; pointer-events: none;
+.stk::after { content: ""; position: absolute; left: 0; width: var(--rest, 100%); pointer-events: none;
   background-image: repeating-linear-gradient(to right, rgba(30, 35, 50, .35) 0 1px, transparent 1px 25%),
     repeating-linear-gradient(to right, rgba(30, 35, 50, .2) 0 1px, transparent 1px 5%); }
 .stk-cat { height: 16px; border-radius: 8px; background: #eceef2; }
 .stk-cat::after { top: 0; bottom: 0; border-radius: 8px; }
 .stk-cat .stk-band { position: absolute; top: 0; bottom: 0; border-radius: 8px; background: color-mix(in srgb, var(--c) 60%, #fff); display: flex; align-items: center; justify-content: center; }
 .stk-cat .stk-lab { font-size: 10.5px; font-weight: 700; color: #1d1d1f; position: relative; z-index: 1; }
-/* a subcategory's band isn't filled: its two edges (lines shared with the rows above and below) mark it */
+/* a fund's band: light gray on a thin baseline */
 .stk-sub { height: 20px; }
 .stk-sub::before { content: ""; position: absolute; left: 0; right: 0; top: 9px; height: 2px; border-radius: 1px; background: #e1e4ea; }
 .stk-sub::after { top: 7px; height: 6px; }
-.stk-sub .stk-band { position: absolute; top: 0; bottom: 0; display: flex; align-items: center; justify-content: center; }
-.stk-sub .stk-lab { position: relative; z-index: 1; font-size: 11px; font-weight: 600; color: #3a3f4b; background: #fff; border: 1px solid #e1e4ea; border-radius: 9px; padding: 0 6px; line-height: 16px; }
+.stk-sub .stk-band { position: absolute; top: 1px; bottom: 1px; border-radius: 5px; background: #dfe2e8; display: flex; align-items: center; justify-content: center; }
+.stk-sub .stk-band.zero { background: none; }
+.stk-sub .stk-lab { position: relative; z-index: 1; font-size: 11px; font-weight: 600; color: #3a3f4b; }
+/* fixed amounts: at the right end of the bar (hatched), their width = their share; the amount is typed on it */
+.stk-fixed-zone { position: absolute; top: 0; bottom: 0; right: 0; border-radius: 0 8px 8px 0; background: repeating-linear-gradient(135deg, rgba(30, 35, 50, .07) 0 3px, transparent 3px 7px); }
+.stk-band.fixed { box-shadow: inset 0 0 0 1.5px rgba(30, 35, 50, .35); }
+.stk-usd-wrap { position: absolute; top: 50%; transform: translateY(-50%); z-index: 2; display: flex; align-items: center; gap: 2px; font-size: 12px; font-weight: 600; color: #3a3f4b; }
+input.stk-usd { width: 84px; height: 22px; padding: 0 6px; font-size: 12px; font-weight: 600; text-align: right; background: rgba(255, 255, 255, .92); }
 .stk-band.narrow .stk-lab { position: absolute; left: calc(100% + 10px); }
 .stk-cat .stk-band.narrow .stk-lab { color: var(--muted); }
 /* the line you drag: a wide grab area around a thin line */
 .stk-thumb { position: absolute; top: -6px; height: calc(100% + 12px); width: 16px; margin-left: -8px; cursor: ew-resize; touch-action: none; z-index: 2; }
-.stk-thumb.span { top: -3px; }
 .stk-thumb::before { content: ""; position: absolute; left: 6px; top: 0; bottom: 0; width: 4px; border-radius: 2px; background: #3a3f4b; box-shadow: 0 0 0 1.5px #fff; }
 .stk-thumb:hover::before, .stk-thumb.active::before { background: var(--accent); }
 .stk-thumb:focus-visible { outline: none; }
@@ -510,3 +514,24 @@ option.taken { color: #b9bcc4; }
 .fund-history tr.fh-acct td { font-weight: 600; color: var(--muted); background: #fafbfc; border-top: 1px solid var(--line); }
 .fund-history tr.fh-acct td:first-child { color: var(--fg); }
 .fund-history td.fh-fund { padding-left: 22px; }
+
+/* funds: ticker (or name) then a lighter description */
+.f-main { flex: none; font-weight: 600; }
+.f-sub { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-weight: 400; }
+.f-title { display: inline-flex; gap: 8px; align-items: baseline; font-size: 14px; }
+.fh-fund { display: flex; gap: 8px; align-items: baseline; padding-left: 22px; }
+.fund-history tr.fh-archived td { color: var(--faint); }
+table.alloc tr.dist-sub.in-other .nm { padding-left: 26px; }
+table.alloc tr.archived > td { color: var(--faint); }
+table.alloc tr.archived .f-main { font-weight: 500; }
+table.alloc tr.archived-head > td { background: #f3f4f6; color: var(--muted); font-size: 14px; }
+.kind.wide { width: auto; padding: 0 9px; }
+.top-btns { margin-left: auto; }
+.dist-foot { margin-top: 10px; }
+.dist-foot .dist-help { margin-top: 0; }
+.set-sec { display: flex; flex-direction: column; gap: 4px; }
+ul.how { margin: 0; padding-left: 18px; color: var(--fg); }
+ul.how li { margin: 2px 0; }
+table.mini-hist { border-collapse: collapse; font-size: 12px; }
+table.mini-hist td { padding: 2px 14px 2px 0; white-space: nowrap; }
+table.mini-hist td.num { text-align: right; font-variant-numeric: tabular-nums; }

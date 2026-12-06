@@ -271,6 +271,29 @@ const BY_NAME = [
   [/growth/i, "us_growth"],
   [/total (stock )?market|diversified equity|extended market/i, "us_total"],
 ];
+/** What well-known tickers are (shown after the ticker when the page only gave the ticker). */
+export const FUND_NAMES = {
+  SPAXX: "Fidelity Government Money Market", FDRXX: "Fidelity Government Cash Reserves", FZFXX: "Fidelity Treasury Money Market",
+  VMFXX: "Vanguard Federal Money Market", VMMXX: "Vanguard Cash Reserves Federal Money Market", SWVXX: "Schwab Value Advantage Money",
+  VBTLX: "Vanguard Total Bond Market Index", VTABX: "Vanguard Total International Bond Index", BND: "Vanguard Total Bond Market ETF",
+  BNDX: "Vanguard Total International Bond ETF", AGG: "iShares Core US Aggregate Bond ETF", FXNAX: "Fidelity US Bond Index",
+  VBMFX: "Vanguard Total Bond Market Index", VTEB: "Vanguard Tax-Exempt Bond ETF", FTBFX: "Fidelity Total Bond",
+  VTSAX: "Vanguard Total Stock Market Index", VTI: "Vanguard Total Stock Market ETF", FSKAX: "Fidelity Total Market Index",
+  FZROX: "Fidelity ZERO Total Market Index", VDEQX: "Vanguard Diversified Equity", VTSMX: "Vanguard Total Stock Market Index",
+  ITOT: "iShares Core S&P Total US Stock Market ETF", SCHB: "Schwab US Broad Market ETF",
+  FXAIX: "Fidelity 500 Index", VFIAX: "Vanguard 500 Index", VOO: "Vanguard S&P 500 ETF", SPY: "SPDR S&P 500 ETF",
+  IVV: "iShares Core S&P 500 ETF", SWPPX: "Schwab S&P 500 Index", VFINX: "Vanguard 500 Index",
+  FSMDX: "Fidelity Mid Cap Index", VIMAX: "Vanguard Mid-Cap Index", VO: "Vanguard Mid-Cap ETF", IJH: "iShares Core S&P Mid-Cap ETF",
+  VIGAX: "Vanguard Growth Index", VUG: "Vanguard Growth ETF", QQQ: "Invesco QQQ (Nasdaq-100)",
+  FTIHX: "Fidelity Total International Index", VTIAX: "Vanguard Total International Stock Index", VXUS: "Vanguard Total International Stock ETF",
+  FZILX: "Fidelity ZERO International Index", IXUS: "iShares Core MSCI Total International Stock ETF",
+  VTMGX: "Vanguard Developed Markets Index", VEA: "Vanguard FTSE Developed Markets ETF", FSPSX: "Fidelity International Index",
+  EFA: "iShares MSCI EAFE ETF", SWISX: "Schwab International Index",
+  VEMAX: "Vanguard Emerging Markets Stock Index", VWO: "Vanguard FTSE Emerging Markets ETF", FPADX: "Fidelity Emerging Markets Index",
+  IEMG: "iShares Core MSCI Emerging Markets ETF",
+  VGSLX: "Vanguard Real Estate Index", VNQ: "Vanguard Real Estate ETF", FSRNX: "Fidelity Real Estate Index",
+};
+
 /** Key of a holding for class choices: its ticker, else its name. */
 export const holdingKey = (h) => String(h.symbol || h.name || "?").trim().toUpperCase();
 export function guessSubclass(h) {
@@ -280,7 +303,11 @@ export function guessSubclass(h) {
 }
 
 /**
- * Current holdings for the distribution: [{ lineId, key, name, sub, cents, accountId? }].
+ * Current holdings for the distribution, one per fund per account:
+ * [{ lineId, key, name, symbol, sub, cents, src, accountId?, date? }]. key = the fund (holdingKey for a
+ * holding, "CASH" for cash in an account that isn't in a fund, ACCOUNT:<id> for a bank account or card,
+ * LINE:<line id> for cash on hand, home equity, silver, bitcoin and other lines you enter). src says how the
+ * value is found: "holding" | "uninvested" | "balance" (from a saved snapshot, dated `date`) | "manual" | "qty" | "home".
  * Accounts without holdings (bank accounts, cards) count as cash. Home equity, silver, bitcoin and manual lines are one position each.
  */
 export function positions(lines, nw, snaps, today) {
@@ -295,35 +322,38 @@ export function positions(lines, nw, snaps, today) {
           let sum = 0;
           for (const h of s.holdings) {
             const key = holdingKey(h);
-            out.push({ lineId: l.id, accountId: id, key, name: h.name || h.symbol, symbol: h.symbol || null, sub: nw.classes[key] || guessSubclass(h), cents: h.valueCents });
+            out.push({ lineId: l.id, accountId: id, key, name: h.name || h.symbol, symbol: h.symbol || null, sub: nw.classes[key] || guessSubclass(h), cents: h.valueCents, src: "holding", date: s.date });
             sum += h.valueCents;
           }
           const rest = s.balanceCents - sum;
-          if (Math.abs(rest) >= 100) out.push({ lineId: l.id, accountId: id, key: "CASH", name: "Uninvested cash", symbol: null, sub: nw.classes.CASH || "cash", cents: rest });
+          if (Math.abs(rest) >= 100) out.push({ lineId: l.id, accountId: id, key: "CASH", name: "Uninvested cash", symbol: null, sub: nw.classes.CASH || "cash", cents: rest, src: "uninvested", date: s.date });
         } else {
-          out.push({ lineId: l.id, accountId: id, key: `ACCOUNT:${id}`, name: "Account balance", symbol: null, sub: nw.classes[`ACCOUNT:${id}`] || "cash", cents: s.balanceCents });
+          out.push({ lineId: l.id, accountId: id, key: `ACCOUNT:${id}`, name: "Account balance", symbol: null, sub: nw.classes[`ACCOUNT:${id}`] || "cash", cents: s.balanceCents, src: "balance", date: s.date });
         }
       }
     } else {
       const v = lineValue(l, today, nw, snaps).cents;
       if (v == null) continue;
       const sub = l.kind === "home" ? "home" : l.kind === "qty" ? (l.asset === "BTC" ? "crypto" : "metals") : nw.classes[`LINE:${l.id}`] || "cash";
-      out.push({ lineId: l.id, key: l.kind === "manual" ? `LINE:${l.id}` : l.id.toUpperCase(), name: l.name, symbol: null, sub, cents: v, fixed: l.kind !== "manual" });
+      out.push({ lineId: l.id, key: `LINE:${l.id}`, name: l.name, symbol: null, sub, cents: v, src: l.kind });
     }
   }
   return out;
 }
 
 // ---------- allocation (the Distribution tab) ----------
-// nw.alloc is null until the first edit on the Distribution tab; until then it's built from the types
-// above (known funds placed by guessSubclass / the older `classes` choices) and the older targets.
-//   { groups: [Category], otherOff?: true }
-//   Category: { id, name, mode: "pct" | "usd", pct, usd, types: [Type] }
-//   Type:     { id, name, mode, pct, usd, funds: [fund key], off?: true }    off = left out of every total
+// nw.alloc (v2): categories hold funds directly.
+//   { v: 2, groups: [Category], otherOff?: true, archived: [{ key, group }], desc: { <fund key>: text } }
+//   Category: { id, name, mode: "pct" | "usd", pct, usd, funds: [Fund] }
+//   Fund:     { key, mode, pct, usd, off?: true }     off = left out of every total
 // A target is a percent or a fixed dollar amount (usd, in cents). Percents move in 5% steps and, among one
 // list's percent entries, add up to 100: a category's percent is of what's left of the total after the
-// fixed amounts; a type's percent is of its category's target (after its fixed types). Funds that aren't in
-// any type are in "Other", which has no target of its own (otherOff leaves it out of the total).
+// fixed amounts; a fund's percent is of its category's target (after its fixed funds). Funds that aren't in
+// a category (and aren't archived) are in "Other", which has no target of its own (otherOff leaves it out).
+// Archived funds are in no category and count nowhere; `group` is where they were (for unarchiving).
+// desc: the user's own description of a fund (else the extracted name, else FUND_NAMES).
+// Before v2, categories held "types", each a list of fund keys (upgradeAlloc converts); before any edit
+// alloc is null and defaultAlloc builds a v1 one from the built-in classes.
 export const STEP = 5;
 
 /** Percents → multiples of 5 adding up to `total`, keeping their ratios (largest remainder). All zero: equal shares. */
@@ -396,31 +426,38 @@ export function levelTargets(items, base, on = items.map(() => true)) {
     : psum ? Math.round((rest * Math.max(0, x.pct || 0)) / psum) : 0));
 }
 
-/**
- * Today's allocation against the targets. pos: positions(). Returns
- * { total, groups: [{ g, value, target, on, types: [{ t, value, target, on }] }], other: { funds, value, on, target: 0 } }.
- * Values of types that are off don't count anywhere (they're still reported, as `value`, for display).
- * A category counts only if one of its types does.
- */
-export function allocModel(alloc, pos) {
+/** Today's value of each fund (summed over the accounts it's in). */
+export function fundValues(pos) {
   const cents = new Map();
   for (const p of pos) cents.set(p.key, (cents.get(p.key) || 0) + p.cents);
-  const placed = new Set(alloc.groups.flatMap((g) => g.types.flatMap((t) => t.funds)));
-  const valueOf = (keys) => keys.reduce((a, k) => a + (cents.get(k) || 0), 0);
+  return cents;
+}
+
+/**
+ * Today's allocation against the targets (alloc v2). pos: positions(). Returns
+ * { total, groups: [{ g, value, target, on, funds: [{ f, value, target, on }] }],
+ *   other: { funds: [key], value, on, target: 0 }, archived: [{ key, group, value }] }.
+ * Funds that are off don't count anywhere (their `value` is still reported, for display). A category counts
+ * only if one of its funds does. Other: held funds in no category and not archived, largest first.
+ */
+export function allocModel(alloc, pos) {
+  const cents = fundValues(pos);
+  const archived = new Set((alloc.archived || []).map((x) => x.key));
+  const placed = new Set(alloc.groups.flatMap((g) => g.funds.map((f) => f.key)));
   const groups = alloc.groups.map((g) => {
-    const types = g.types.map((t) => ({ t, value: valueOf(t.funds), on: !t.off }));
-    return { g, types, value: types.reduce((a, x) => a + (x.on ? x.value : 0), 0), on: types.some((x) => x.on) };
+    const funds = g.funds.filter((f) => !archived.has(f.key)).map((f) => ({ f, value: cents.get(f.key) || 0, on: !f.off }));
+    return { g, funds, value: funds.reduce((a, x) => a + (x.on ? x.value : 0), 0), on: funds.some((x) => x.on) };
   });
-  const otherFunds = [...cents.keys()].filter((k) => !placed.has(k));
-  const other = { funds: otherFunds, value: valueOf(otherFunds), on: !alloc.otherOff, target: 0 };
+  const otherFunds = [...cents.keys()].filter((k) => !placed.has(k) && !archived.has(k)).sort((a, b) => cents.get(b) - cents.get(a));
+  const other = { funds: otherFunds, value: otherFunds.reduce((a, k) => a + cents.get(k), 0), on: !alloc.otherOff, target: 0 };
   const total = groups.reduce((a, x) => a + x.value, 0) + (other.on ? other.value : 0);
   const gt = levelTargets(groups.map((x) => x.g), total, groups.map((x) => x.on));
   groups.forEach((x, i) => {
     x.target = gt[i];
-    const tt = levelTargets(x.types.map((y) => y.t), x.target, x.types.map((y) => y.on));
-    x.types.forEach((y, j) => { y.target = tt[j]; });
+    const ft = levelTargets(x.funds.map((y) => y.f), x.target, x.funds.map((y) => y.on));
+    x.funds.forEach((y, j) => { y.target = ft[j]; });
   });
-  return { total, groups, other };
+  return { total, groups, other, archived: (alloc.archived || []).map((x) => ({ ...x, value: cents.get(x.key) || 0 })) };
 }
 
 /** Splits `total` cents across keys in proportion to weights, rounding so the parts add up exactly. */
@@ -481,8 +518,49 @@ export function defaultAlloc(nw, pos) {
   return { groups: fitStack(groups) };
 }
 
+/**
+ * The allocation as v2 (categories → funds). An older one (categories → types → funds) becomes: each of a
+ * type's funds in its category, sharing the type's percent (or fixed amount) by what each holds today; types
+ * with no funds are dropped and their category's percents re-fitted. Older fund keys for home equity /
+ * silver / bitcoin (HOME, SILVER, BITCOIN) become LINE:<line id>.
+ */
+export function upgradeAlloc(a, pos, lines = []) {
+  if (a?.v === 2) return a;
+  const remap = new Map(lines.filter((l) => l.kind === "home" || l.kind === "qty").map((l) => [l.id.toUpperCase(), `LINE:${l.id}`]));
+  const cents = fundValues(pos);
+  const groups = a.groups.map((g) => {
+    const funds = [];
+    for (const t of g.types || []) {
+      const keys = t.funds.map((k) => remap.get(k) || k).filter((k) => !funds.some((f) => f.key === k));
+      const w = keys.map((k) => Math.max(0, cents.get(k) || 0));
+      const sum = w.reduce((x, y) => x + y, 0);
+      keys.forEach((key, i) => {
+        const share = sum ? w[i] / sum : 1 / keys.length;
+        funds.push({ key, mode: t.mode, pct: t.mode === "usd" ? 0 : (t.pct || 0) * share, usd: t.mode === "usd" ? Math.round((t.usd || 0) * share) || null : null, ...(t.off ? { off: true } : {}) });
+      });
+    }
+    return { id: g.id, name: g.name, mode: g.mode, pct: g.pct, usd: g.usd ?? null, funds: fitStack(funds) };
+  });
+  return { v: 2, groups, ...(a.otherOff ? { otherOff: true } : {}), archived: [], desc: {} };
+}
+
 export function validateAlloc(a) {
   if (!a || !Array.isArray(a.groups)) throw new Error("Bad distribution settings.");
+  if (a.v === 2) {
+    const ids = new Set(), keys = new Set();
+    const mode = (x, what) => { if (!["pct", "usd"].includes(x.mode)) throw new Error(`${what} has an unknown target kind.`); };
+    const once = (k) => { if (typeof k !== "string" || !k || keys.has(k)) throw new Error(`Fund "${k}" is in two places.`); keys.add(k); };
+    for (const g of a.groups) {
+      if (typeof g.id !== "string" || !g.id || ids.has(g.id)) throw new Error("Every category needs its own id.");
+      ids.add(g.id);
+      if (typeof g.name !== "string") throw new Error("A category has no name.");
+      mode(g, `Category "${g.name}"`);
+      if (!Array.isArray(g.funds)) throw new Error(`Category "${g.name}" has no fund list.`);
+      for (const f of g.funds) { once(f.key); mode(f, `Fund "${f.key}"`); }
+    }
+    for (const x of a.archived || []) once(x.key);
+    return a;
+  }
   const ids = { category: new Set(), type: new Set() }, funds = new Set(); // a category and a type may share an id
   const item = (x, what) => {
     if (typeof x.id !== "string" || !x.id || ids[what].has(x.id)) throw new Error(`Every ${what} needs its own id.`);
