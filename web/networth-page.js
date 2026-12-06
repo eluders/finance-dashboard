@@ -294,22 +294,27 @@ function linesTable(L, vals, rerender) {
 }
 
 // ======================= Distribution =======================
-// One table. Type / Value / Now stay put; the columns to the right switch between "Distribution" (target
-// sliders, target $, Sell / buy) and "Holdings" (where each type is held, per line), and the rows never move,
-// so the two can be compared by flipping back and forth. Categories and types are the user's (nw.alloc):
-// ☰ drags a row (a type can go to another category), ▸ opens its settings (name, delete, a type's funds),
-// the checkbox leaves a type out of every total. "Other" holds every fund that isn't in a type.
-// Sliders: a category's is its share of the total, a type's its share of its category; each list's bands
-// stack edge to edge and always add up to 100% (pushPct), in 5% steps. "$" makes a row a fixed amount.
+// One table of categories and their subcategories (each subcategory a set of funds; nw.alloc, where they're
+// called "types"). Clicking the left part of a row (name, value, now) opens its settings under it (one at a
+// time; Esc closes): name, delete, whether it counts, and a subcategory's funds. The grip at the right end
+// drags a row (a subcategory can go to another category). "Other" holds every fund not in a subcategory.
+// Targets: a percent or a fixed amount ("% | $"). Percents are stacked sliders: a category's is its share of
+// the total, a subcategory's its share of its category; each list's bands sit edge to edge and always add
+// up to 100% (pushPct), in 5% steps. A subcategory's slider line is the edge it shares with the next one,
+// so it's drawn across both rows (layoutSpans).
 let moveAmount = ""; // "Total to move" (kept while you click around)
-const DIST_VIEW_KEY = "fd:distView";
-let distView = (() => { try { return localStorage.getItem(DIST_VIEW_KEY) === "holdings" ? "holdings" : "distribution"; } catch (_) { return "distribution"; } })();
-const openRows = new Set(); // "g:<id>", "t:<id>", "other": settings shown
-const extraSlots = {}; // type id → empty fund pickers showing (added with "+")
+let openRow = null; // "g:<id>", "t:<id>" or "other": the one row whose settings are open
+const extraSlots = {}; // subcategory id → empty fund pickers showing (added with "+ Add a fund")
 let historyOpen = false;
 let focusAfter = null; // data-focus of the element to focus after the next render
 let dragging = null; // { kind: "g" | "t", id }
 let armed = null; // id whose Delete was clicked once (a second click deletes)
+let escClose = null; // closes the open settings (set by the latest render)
+let escWired = false;
+
+const CHEVRON = '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+const GRIP = '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><g fill="currentColor"><circle cx="5.5" cy="3.5" r="1.4"/><circle cx="10.5" cy="3.5" r="1.4"/><circle cx="5.5" cy="8" r="1.4"/><circle cx="10.5" cy="8" r="1.4"/><circle cx="5.5" cy="12.5" r="1.4"/><circle cx="10.5" cy="12.5" r="1.4"/></g></svg>';
+const icon = (cls, svg) => { const s = el("span", { class: cls }); s.innerHTML = svg; return s; };
 
 const newId = (p) => `${p}-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`;
 const isPct = (x) => x.mode !== "usd";
@@ -318,10 +323,14 @@ const levelList = (a, key) => (key === "groups" ? a.groups : a.groups.find((g) =
 const setPcts = (list, pcts) => list.filter(isPct).forEach((x, i) => { x.pct = pcts[i]; });
 
 export function renderDistribution(body) {
-  const scrollX = body.querySelector(".table-scroll")?.scrollLeft || 0;
   body.innerHTML = "";
   const rerender = () => renderDistribution(body);
   ensurePrices(rerender);
+  escClose = () => { if (openRow && body.isConnected && !body.closest("[hidden]")) { openRow = null; rerender(); } };
+  if (!escWired) {
+    escWired = true;
+    document.addEventListener("keydown", (e) => { if (e.key === "Escape") escClose?.(); });
+  }
   const L = lines();
   const d = today();
   const accts = acctById();
@@ -331,9 +340,8 @@ export function renderDistribution(body) {
   const total = m.total;
   const pct = (c) => (total ? (c / total) * 100 : 0);
   const lineName = (id) => L.find((l) => l.id === id)?.name || "";
-  const hold = distView === "holdings";
 
-  /** Saves a change to the categories / types / targets (the first one also saves the starting setup). */
+  /** Saves a change to the categories / subcategories / targets (the first one also saves the starting setup). */
   const save = (fn) => {
     const next = structuredClone(nw);
     next.alloc = structuredClone(alloc);
@@ -343,7 +351,7 @@ export function renderDistribution(body) {
   };
   const findT = (a, id) => { for (const g of a.groups) { const i = g.types.findIndex((t) => t.id === id); if (i >= 0) return { g, t: g.types[i], i }; } return {}; };
 
-  // ---- every fund there is: held now, or still listed in a type ----
+  // ---- every fund there is: held now, or still listed in a subcategory ----
   const catalog = new Map();
   for (const p of pos) {
     const f = catalog.get(p.key) || { key: p.key, label: fundLabel(p, accts), cents: 0, where: new Set() };
@@ -351,14 +359,14 @@ export function renderDistribution(body) {
     f.where.add(lineName(p.lineId));
     catalog.set(p.key, f);
   }
-  const owner = new Map(); // fund key → type
+  const owner = new Map(); // fund key → subcategory
   for (const g of alloc.groups) for (const t of g.types) for (const k of t.funds) {
     owner.set(k, t);
     if (!catalog.has(k)) catalog.set(k, { key: k, label: k, cents: 0, where: new Set(), gone: true });
   }
   const fundText = (f) => `${f.label} · ${f.gone ? "not held now" : dollars(f.cents)}`;
 
-  // ---- what to sell / buy: per type (and Other, whose target is 0) ----
+  // ---- what to sell / buy: per subcategory (and Other, whose target is 0) ----
   const values = {}, goals = {};
   for (const x of m.groups) for (const y of x.types) if (y.on) { values[y.t.id] = y.value; goals[y.t.id] = y.target; }
   if (m.other.on && m.other.value) { values.__other = m.other.value; goals.__other = 0; }
@@ -366,13 +374,14 @@ export function renderDistribution(body) {
 
   // ---- the stacked sliders ----
   const drawers = new Map(); // list key → [draw(pcts)]
-  const slider = (key, list, item, name, color) => {
+  const slider = (key, list, item, name, color, sub) => {
     const stack = list.filter(isPct);
     const k = stack.indexOf(item);
-    const band = el("div", { class: "stk-band", style: `--c:${color}` }, el("span", { class: "stk-lab" }));
+    const band = el("div", { class: "stk-band" }, el("span", { class: "stk-lab" }));
     const last = k === stack.length - 1;
-    const thumb = last ? null : el("div", { class: "stk-thumb", tabindex: "0", role: "slider", "aria-label": `${name} target %`, "aria-valuemin": "0", "aria-valuemax": "100", "data-focus": `thumb:${key}:${item.id}`, title: "Drag (or ← →) to change; it pushes the sliders next to it" });
-    const track = el("div", { class: `stk${last ? " stk-last" : ""}`, title: last ? "The last band always ends at 100%: move the slider above it to change it" : null }, band, thumb);
+    const thumb = last ? null : el("div", { class: "stk-thumb", tabindex: "0", role: "slider", "aria-label": `${name} target %`, "aria-valuemin": "0", "aria-valuemax": "100",
+      "data-focus": `thumb:${key}:${item.id}`, "data-next": sub ? `${key}:${stack[k + 1].id}` : null, title: "Drag (or ← →) to move this edge; it pushes the ones next to it" });
+    const track = el("div", { class: `stk ${sub ? "stk-sub" : "stk-cat"}`, style: `--c:${color}`, "data-id": `${key}:${item.id}` }, band, thumb);
     let cur = stack.map((x) => x.pct);
     const draw = (pcts) => {
       cur = pcts;
@@ -410,26 +419,30 @@ export function renderDistribution(body) {
     return track;
   };
 
-  /** The Target cell: a slider, or a fixed amount; "$" switches between them. base: what the list's targets share. */
-  const targetCell = (key, list, item, name, color, target, base) => {
+  /** The Target cell: "% | $", then a slider or a fixed amount. base: what the list's targets share. */
+  const targetCell = (key, list, item, name, color, target, base, sub) => {
     const usdMode = item.mode === "usd";
-    const btn = el("button", { class: `usd-toggle${usdMode ? " on" : ""}`, "aria-pressed": String(usdMode), "aria-label": `${name}: fixed dollar target`, title: usdMode ? "Back to a percent" : "A fixed dollar amount instead of a percent" }, "$");
-    btn.onclick = () => save((a) => {
+    const toUsd = () => save((a) => {
       const l = levelList(a, key);
       const it = l.find((x) => x.id === item.id);
-      if (!usdMode) {
-        it.mode = "usd";
-        it.usd = Math.round(target / 10000) * 10000 || null; // starts at today's target, to the $100
-        fitStack(l);
-      } else {
-        // back to a slider, at about the share its amount was (the others make room)
-        const share = base ? (target / base) * 100 : STEP;
-        const others = l.filter((x) => isPct(x) && x !== it).map((x) => x.pct);
-        it.mode = "pct";
-        it.usd = null;
-        setPcts(l, insertPct(others, l.filter(isPct).indexOf(it), Math.max(STEP, share)));
-      }
+      it.mode = "usd";
+      it.usd = Math.round(target / 10000) * 10000 || null; // starts at today's target, to the $100
+      fitStack(l);
     });
+    const toPct = () => save((a) => {
+      // back to a slider, at about the share its amount was (the others make room)
+      const l = levelList(a, key);
+      const it = l.find((x) => x.id === item.id);
+      const share = base ? (target / base) * 100 : STEP;
+      const others = l.filter((x) => isPct(x) && x !== it).map((x) => x.pct);
+      it.mode = "pct";
+      it.usd = null;
+      setPcts(l, insertPct(others, l.filter(isPct).indexOf(it), Math.max(STEP, share)));
+    });
+    const pBtn = el("button", { class: `kind${usdMode ? "" : " on"}`, "aria-pressed": String(!usdMode), "aria-label": `${name}: percent target`, title: "A percent" }, "%");
+    const dBtn = el("button", { class: `kind${usdMode ? " on" : ""}`, "aria-pressed": String(usdMode), "aria-label": `${name}: fixed dollar target`, title: "A fixed dollar amount" }, "$");
+    pBtn.onclick = () => { if (usdMode) toPct(); };
+    dBtn.onclick = () => { if (!usdMode) toUsd(); };
     let ctl;
     if (usdMode) {
       const inp = el("input", { class: "nw-input dollars", inputmode: "decimal", value: item.usd ? String(item.usd / 100) : "", placeholder: "0", "aria-label": `${name} target $`, "data-focus": `usd:${key}:${item.id}` });
@@ -440,28 +453,37 @@ export function renderDistribution(body) {
       };
       inp.onkeydown = (e) => { if (e.key === "Enter") inp.blur(); };
       ctl = el("div", { class: "usd-box" }, "$", inp);
-    } else ctl = slider(key, list, item, name, color);
-    return el("td", { class: "tgt" }, el("div", { class: "tgt-in" }, btn, ctl));
+    } else ctl = slider(key, list, item, name, color, sub);
+    return el("td", { class: "tgt" }, el("div", { class: "tgt-in" }, el("span", { class: "kinds" }, pBtn, dBtn), ctl));
   };
 
-  // ---- columns ----
-  const cols = L.filter((l) => pos.some((p) => p.lineId === l.id));
-  const inLine = (keys, lineId) => pos.filter((p) => p.lineId === lineId && keys.has(p.key)).reduce((a, p) => a + p.cents, 0);
-  const lineCells = (keys, strong) => (cols.length ? cols.map((l) => { const v = inLine(keys, l.id); return el("td", { class: `num${v && strong ? " mx-has" : ""}` }, v ? dollars(v) : ""); }) : [el("td", {})]);
-  const nRight = hold ? Math.max(1, cols.length) : 3;
-  const ncols = 3 + nRight;
-  const moveCells = {}; // type id, "g:<id>" or "__other" → td
+  const moveCells = {}; // subcategory id, "g:<id>" or "__other" → td
   const fmtMove = (v) => (v ? `${v > 0 ? "Buy" : "Sell"} ${dollars(Math.abs(v))}` : "—");
+  const NCOLS = 7;
 
   // ---- rows ----
   const rows = [];
-  const expander = (rowKey, name) => {
-    const open = openRows.has(rowKey);
-    const b = el("button", { class: "icon expander", "aria-expanded": String(open), "aria-label": `${name} settings`, title: "Settings" }, open ? "▾" : "▸");
-    b.onclick = () => { if (open) openRows.delete(rowKey); else openRows.add(rowKey); rerender(); };
-    return b;
+  /** The left part of a row (name, value, now): clicking it opens / closes the row's settings. */
+  const hit = (rowKey, name, ...content) => {
+    const open = openRow === rowKey;
+    const td = el("td", { class: "c-name hit", tabindex: "0", role: "button", "aria-expanded": String(open), "aria-label": `${name} settings`, "data-focus": `row:${rowKey}`, title: open ? "Close settings (Esc)" : "Settings" },
+      el("div", { class: "nm" }, icon(`chev${open ? " open" : ""}`, CHEVRON), content));
+    td.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggleRow(rowKey); } });
+    return td;
   };
-  const handle = (kind, id) => el("span", { class: "drag-handle", title: "Drag to reorder", "data-drag": `${kind}:${id}` }, "☰");
+  const toggleRow = (rowKey) => { openRow = openRow === rowKey ? null : rowKey; focusAfter = `row:${rowKey}`; rerender(); };
+  const mainRow = (rowKey, attrs, cells) => {
+    const tr = el("tr", { ...attrs, "data-row": rowKey, class: `${attrs.class}${openRow === rowKey ? " is-open" : ""}` }, cells);
+    tr.addEventListener("click", (e) => { if (e.target.closest("td.hit")) toggleRow(rowKey); });
+    return tr;
+  };
+  /** The drag grip at the right end of a row. */
+  const grip = (kind, id, name) => {
+    const g = icon("grip", GRIP);
+    g.title = `Drag to move ${name}`;
+    g.dataset.drag = `${kind}:${id}`;
+    return el("td", { class: "grip-cell" }, g);
+  };
   const nameInput = (value, label, focusKey, onSave) => {
     const i = el("input", { class: "set-name", value, "aria-label": label, "data-focus": focusKey });
     i.onchange = () => { const v = i.value.trim(); if (!v) { i.value = value; return; } if (v !== value) onSave(v); };
@@ -477,58 +499,58 @@ export function renderDistribution(body) {
     };
     return b;
   };
-  const settingsRow = (rowKey, gid, ...content) => el("tr", { class: "dist-settings", "data-row": rowKey, "data-g": gid }, el("td", { colspan: String(ncols) }, el("div", { class: "set-box" }, content)));
+  const countBox = (name, on, onChange) => {
+    const box = el("input", { type: "checkbox", class: "type-on", "aria-label": `Count ${name}` });
+    box.checked = on;
+    box.onchange = () => onChange(box.checked);
+    return el("label", { class: "inc" }, box, on ? "Counted in the totals" : "Left out of every total");
+  };
+  const settingsRow = (rowKey, gid, color, ...content) => el("tr", { class: "dist-settings", "data-row": rowKey, "data-g": gid }, el("td", { colspan: String(NCOLS) }, el("div", { class: "set-box", style: `--c:${color}` }, content)));
 
   m.groups.forEach((x, gi) => {
     const g = x.g;
     const color = SERIES_COLORS[gi % SERIES_COLORS.length];
-    const keys = new Set(x.types.filter((y) => y.on).flatMap((y) => y.t.funds));
-    const right = hold ? lineCells(keys, false)
-      : [targetCell("groups", alloc.groups, g, g.name, color, x.target, total),
-        el("td", { class: "num tgt-val" }, x.on ? dollars(x.target) : "—"),
-        (moveCells[`g:${g.id}`] = el("td", { class: "num move-cell", title: "Net for this category" }))];
-    rows.push(el("tr", { class: `dist-class${x.on ? "" : " off"}`, "data-row": `g:${g.id}`, "data-g": g.id, style: `--tint:color-mix(in srgb, ${color} 16%, #fff);--c:${color}` },
-      el("td", { class: "c-name" }, el("div", { class: "nm" }, expander(`g:${g.id}`, g.name), handle("g", g.id), el("span", { class: "cat-name", title: g.name }, g.name),
-        g.types.length ? null : el("span", { class: "muted hint" }, "no types yet: ▸ + Type"))),
-      el("td", { class: "num" }, dollars(x.value)),
-      el("td", { class: "num" }, x.on ? `${pct(x.value).toFixed(1)}%` : "—"),
-      right));
-    if (openRows.has(`g:${g.id}`)) {
-      const addType = el("button", {}, "+ Type");
+    rows.push(mainRow(`g:${g.id}`, { class: `dist-class${x.on ? "" : " off"}`, "data-g": g.id, style: `--c:${color}` }, [
+      hit(`g:${g.id}`, g.name, el("span", { class: "dot" }), el("span", { class: "cat-name", title: g.name }, g.name),
+        g.types.length ? null : el("span", { class: "muted hint" }, "no subcategories yet")),
+      el("td", { class: "num hit" }, dollars(x.value)),
+      el("td", { class: "num hit" }, x.on ? `${pct(x.value).toFixed(1)}%` : "—"),
+      targetCell("groups", alloc.groups, g, g.name, color, x.target, total, false),
+      el("td", { class: "num tgt-val" }, x.on ? dollars(x.target) : "—"),
+      (moveCells[`g:${g.id}`] = el("td", { class: "num move-cell", title: "Net for this category" })),
+      grip("g", g.id, g.name)]));
+    if (openRow === `g:${g.id}`) {
+      const addType = el("button", {}, "+ Subcategory");
       addType.onclick = () => {
         const id = newId("t");
-        openRows.add(`t:${id}`);
+        openRow = `t:${id}`;
         focusAfter = `name:t:${id}`;
         save((a) => {
           const gg = a.groups.find((y) => y.id === g.id);
           const pcts = insertPct(gg.types.filter(isPct).map((y) => y.pct), gg.types.filter(isPct).length, STEP);
-          gg.types.push({ id, name: "New type", mode: "pct", pct: 0, usd: null, funds: [] });
+          gg.types.push({ id, name: "New subcategory", mode: "pct", pct: 0, usd: null, funds: [] });
           setPcts(gg.types, pcts);
         });
       };
-      rows.push(settingsRow(`g:${g.id}`, g.id,
-        el("span", { class: "set-label" }, "Category"),
-        nameInput(g.name, "Category name", `name:g:${g.id}`, (v) => save((a) => { a.groups.find((y) => y.id === g.id).name = v; })),
-        addType,
-        delButton(g.id, "category", () => { openRows.delete(`g:${g.id}`); save((a) => { a.groups = a.groups.filter((y) => y.id !== g.id); fitStack(a.groups); }); }),
-        g.types.length ? el("span", { class: "muted" }, "Deleting it puts its types' funds in Other.") : null));
+      rows.push(settingsRow(`g:${g.id}`, g.id, color,
+        el("div", { class: "set-line" }, el("span", { class: "set-label" }, "Category"),
+          nameInput(g.name, "Category name", `name:g:${g.id}`, (v) => save((a) => { a.groups.find((y) => y.id === g.id).name = v; })),
+          addType, el("span", { class: "spacer" }),
+          delButton(g.id, "category", () => { openRow = null; save((a) => { a.groups = a.groups.filter((y) => y.id !== g.id); fitStack(a.groups); }); })),
+        g.types.length ? el("div", { class: "muted set-note" }, "Deleting it puts its subcategories' funds in Other.") : null));
     }
     for (const y of x.types) {
       const t = y.t;
-      const box = el("input", { type: "checkbox", class: "type-on", "aria-label": `Count ${t.name}`, title: "Untick to leave this type out of every total" });
-      box.checked = y.on;
-      box.onchange = () => save((a) => { const tt = findT(a, t.id).t; if (box.checked) delete tt.off; else tt.off = true; });
-      const right2 = hold ? lineCells(new Set(t.funds), true)
-        : [targetCell(`types:${g.id}`, g.types, t, t.name, color, y.target, x.target),
-          el("td", { class: "num tgt-val" }, y.on ? dollars(y.target) : "—"),
-          (moveCells[t.id] = el("td", { class: "num move-cell" }))];
-      rows.push(el("tr", { class: `dist-sub${y.on ? "" : " off"}${y.value || y.target ? "" : " empty"}`, "data-row": `t:${t.id}`, "data-g": g.id, style: `--c:${color}` },
-        el("td", { class: "c-name" }, el("div", { class: "nm" }, expander(`t:${t.id}`, t.name), handle("t", t.id), box,
-          el("span", { class: "type-name", title: t.funds.map((k) => catalog.get(k)?.label || k).join("\n") || "No funds yet" }, t.name))),
-        el("td", { class: "num" }, y.value ? dollars(y.value) : "—"),
-        el("td", { class: "num" }, y.on && y.value ? `${pct(y.value).toFixed(1)}%` : ""),
-        right2));
-      if (openRows.has(`t:${t.id}`)) {
+      rows.push(mainRow(`t:${t.id}`, { class: `dist-sub${y.on ? "" : " off"}${y.value || y.target ? "" : " empty"}`, "data-g": g.id, style: `--c:${color}` }, [
+        hit(`t:${t.id}`, t.name, el("span", { class: "type-name", title: t.funds.map((k) => catalog.get(k)?.label || k).join("\n") || "No funds yet" }, t.name),
+          y.on ? null : el("span", { class: "muted hint" }, "left out")),
+        el("td", { class: "num hit" }, y.value ? dollars(y.value) : "—"),
+        el("td", { class: "num hit" }, y.on && y.value ? `${pct(y.value).toFixed(1)}%` : ""),
+        targetCell(`types:${g.id}`, g.types, t, t.name, color, y.target, x.target, true),
+        el("td", { class: "num tgt-val" }, y.on ? dollars(y.target) : "—"),
+        (moveCells[t.id] = el("td", { class: "num move-cell" })),
+        grip("t", t.id, t.name)]));
+      if (openRow === `t:${t.id}`) {
         const empty = Math.max(extraSlots[t.id] || 0, t.funds.length ? 0 : 1); // at least one picker
         const slots = [...t.funds, ...Array(empty).fill("")];
         const pickers = slots.map((key, i) => {
@@ -536,7 +558,7 @@ export function renderDistribution(body) {
             el("option", { value: "" }, "— pick a fund —"),
             [...catalog.values()].sort((a, b) => a.label.localeCompare(b.label)).map((f) => {
               const o = owner.get(f.key);
-              const taken = !!o && f.key !== key; // already in a type (this one or another): can't count twice
+              const taken = !!o && f.key !== key; // already in a subcategory (this one or another): can't count twice
               return el("option", { value: f.key, disabled: taken || null, class: taken ? "taken" : null }, fundText(f) + (taken ? ` (in ${o.name})` : ""));
             }));
           s.value = key;
@@ -550,40 +572,44 @@ export function renderDistribution(body) {
             if (key) save((a) => { const tt = findT(a, t.id).t; tt.funds = tt.funds.filter((k) => k !== key); });
             else { extraSlots[t.id] = Math.max(0, empty - 1); rerender(); }
           };
-          return el("div", { class: "fund-slot" }, s, key || slots.length > 1 ? rm : null);
+          const f = key ? catalog.get(key) : null;
+          return el("div", { class: "fund-slot" }, s, key || slots.length > 1 ? rm : null,
+            f && f.where.size ? el("span", { class: "muted fund-where" }, `held in ${[...f.where].join(", ")}`) : null);
         });
-        const add = el("button", { class: "icon add-fund", "aria-label": `Add a fund to ${t.name}`, title: "Add another fund" }, "+");
+        const add = el("button", { class: "link-btn", "aria-label": `Add a fund to ${t.name}` }, "+ Add a fund");
         add.onclick = () => { extraSlots[t.id] = empty + 1; rerender(); };
-        rows.push(settingsRow(`t:${t.id}`, g.id,
-          el("div", { class: "row" }, el("span", { class: "set-label" }, "Type"),
-            nameInput(t.name, "Type name", `name:t:${t.id}`, (v) => save((a) => { findT(a, t.id).t.name = v; })),
-            delButton(t.id, "type", () => { openRows.delete(`t:${t.id}`); save((a) => { const f = findT(a, t.id); f.g.types.splice(f.i, 1); fitStack(f.g.types); }); })),
+        rows.push(settingsRow(`t:${t.id}`, g.id, color,
+          el("div", { class: "set-line" }, el("span", { class: "set-label" }, "Subcategory"),
+            nameInput(t.name, "Subcategory name", `name:t:${t.id}`, (v) => save((a) => { findT(a, t.id).t.name = v; })),
+            countBox(t.name, y.on, (on) => save((a) => { const tt = findT(a, t.id).t; if (on) delete tt.off; else tt.off = true; })),
+            el("span", { class: "spacer" }),
+            delButton(t.id, "subcategory", () => { openRow = null; save((a) => { const f = findT(a, t.id); f.g.types.splice(f.i, 1); fitStack(f.g.types); }); })),
           el("div", { class: "fund-list" }, el("span", { class: "set-label" }, "Funds"), pickers, add)));
       }
     }
   });
 
-  // Other: every fund that isn't in a type (no target, not draggable; its funds are only listed)
+  // Other: every fund that isn't in a subcategory (no target, not draggable; its funds are only listed)
   {
     const o = m.other;
-    const box = el("input", { type: "checkbox", class: "type-on", "aria-label": "Count Other", title: "Untick to leave these funds out of every total" });
-    box.checked = o.on;
-    box.onchange = () => save((a) => { if (box.checked) delete a.otherOff; else a.otherOff = true; });
-    const right = hold ? lineCells(new Set(o.funds), false)
-      : [el("td", { class: "muted tgt" }, o.funds.length ? "No target: put these funds in a type" : ""), el("td", { class: "num tgt-val" }, "—"), (moveCells.__other = el("td", { class: "num move-cell" }))];
-    rows.push(el("tr", { class: `dist-class other${o.on ? "" : " off"}`, "data-row": "other", style: `--tint:#f1f2f5;--c:${OTHER_COLOR}` },
-      el("td", { class: "c-name" }, el("div", { class: "nm" }, expander("other", "Other"), el("span", { class: "drag-spacer" }), box, el("span", { class: "cat-name" }, "Other"),
-        el("span", { class: "muted hint" }, `${o.funds.length} fund${o.funds.length === 1 ? "" : "s"} not in a type`))),
-      el("td", { class: "num" }, o.value ? dollars(o.value) : "—"),
-      el("td", { class: "num" }, o.on && o.value ? `${pct(o.value).toFixed(1)}%` : ""),
-      right));
-    if (openRows.has("other")) {
+    rows.push(mainRow("other", { class: `dist-class other${o.on ? "" : " off"}`, style: `--c:${OTHER_COLOR}` }, [
+      hit("other", "Other", el("span", { class: "dot" }), el("span", { class: "cat-name" }, "Other"),
+        el("span", { class: "muted hint" }, `${o.funds.length} fund${o.funds.length === 1 ? "" : "s"} not in a subcategory`)),
+      el("td", { class: "num hit" }, o.value ? dollars(o.value) : "—"),
+      el("td", { class: "num hit" }, o.on && o.value ? `${pct(o.value).toFixed(1)}%` : ""),
+      el("td", { class: "muted tgt other-note" }, o.funds.length ? "No target: put these funds in a subcategory" : ""),
+      el("td", { class: "num tgt-val" }, "—"),
+      (moveCells.__other = el("td", { class: "num move-cell" })),
+      el("td", { class: "grip-cell" })]));
+    if (openRow === "other") {
       const list = o.funds.map((k) => catalog.get(k)).sort((a, b) => b.cents - a.cents);
-      rows.push(settingsRow("other", "",
-        el("span", { class: "set-label" }, "Funds not in any type"),
-        list.length ? el("ul", { class: "other-funds" }, list.map((f) => el("li", {}, f.label, el("span", { class: "muted" }, ` · ${dollars(f.cents)} · ${[...f.where].join(", ")}`))))
-          : el("span", { class: "muted" }, "None: every fund is in a type."),
-        list.length ? el("span", { class: "muted" }, "Add one to a type (open the type's ▸) and it leaves this list.") : null));
+      rows.push(settingsRow("other", "", OTHER_COLOR,
+        el("div", { class: "set-line" }, el("span", { class: "set-label" }, "Other"),
+          countBox("Other", o.on, (on) => save((a) => { if (on) delete a.otherOff; else a.otherOff = true; }))),
+        el("div", { class: "fund-list" }, el("span", { class: "set-label" }, "Funds not in any subcategory"),
+          list.length ? el("ul", { class: "other-funds" }, list.map((f) => el("li", {}, f.label, el("span", { class: "muted" }, ` · ${dollars(f.cents)} · ${[...f.where].join(", ")}`))))
+            : el("span", { class: "muted" }, "None: every fund is in a subcategory."),
+          list.length ? el("span", { class: "muted" }, "Add one to a subcategory (click its row) and it leaves this list.") : null)));
     }
   }
 
@@ -608,17 +634,12 @@ export function renderDistribution(body) {
       : `${dollars(p.amount)} sold, ${dollars(p.amount)} bought, each in proportion to how far it is from its target.`;
   };
   amt.oninput = () => { moveAmount = amt.value; drawMoves(); };
-  if (!hold) drawMoves();
+  drawMoves();
 
-  const toggle = el("div", { class: "seg" }, [["distribution", "Distribution"], ["holdings", "Holdings"]].map(([k, t]) => {
-    const b = el("button", { class: `seg-btn${distView === k ? " on" : ""}`, "aria-pressed": String(distView === k) }, t);
-    b.onclick = () => { if (distView === k) return; distView = k; try { localStorage.setItem(DIST_VIEW_KEY, k); } catch (_) {} rerender(); };
-    return b;
-  }));
   const addCat = el("button", { title: "Add a category (it starts at 5%; the others make room)" }, "+ Category");
   addCat.onclick = () => {
     const id = newId("g");
-    openRows.add(`g:${id}`);
+    openRow = `g:${id}`;
     focusAfter = `name:g:${id}`;
     save((a) => {
       const pcts = insertPct(a.groups.filter(isPct).map((g) => g.pct), a.groups.filter(isPct).length, STEP);
@@ -627,32 +648,41 @@ export function renderDistribution(body) {
     });
   };
 
-  const head = el("tr", {}, el("th", { class: "c-name" }, "Type"), el("th", { class: "num" }, "Value"), el("th", { class: "num" }, "Now"),
-    hold ? (cols.length ? cols.map((l) => el("th", { class: "num", title: l.name }, l.name)) : el("th", {}, ""))
-      : [el("th", { class: "tgt", title: "A category's slider is its share of the total; a type's is its share of its category. Each list adds up to 100%." }, "Target"),
-        el("th", { class: "num" }, "Target $"), el("th", { class: "num" }, "Sell / buy")]);
-  const colgroup = el("colgroup", {}, el("col", { class: "c-name" }), el("col", { class: "c-val" }), el("col", { class: "c-now" }),
-    hold ? Array.from({ length: nRight }, () => el("col", { class: "c-line" })) : [el("col", { class: "c-tgt" }), el("col", { class: "c-tgtv" }), el("col", { class: "c-move" })]);
+  const head = el("tr", {}, el("th", { class: "c-name" }, "Category"), el("th", { class: "num" }, "Value"), el("th", { class: "num" }, "Now"),
+    el("th", { class: "tgt", title: "A category's slider is its share of the total; a subcategory's is its share of its category. Each list adds up to 100%." }, "Target"),
+    el("th", { class: "num" }, "Target $"), el("th", { class: "num" }, "Sell / buy"), el("th", {}));
+  const colgroup = el("colgroup", {}, ["c-name", "c-val", "c-now", "c-tgt", "c-tgtv", "c-move", "c-grip"].map((c) => el("col", { class: c })));
   const tbody = el("tbody", {}, rows);
-  const table = el("table", { class: `nw-table alloc ${hold ? "view-hold" : "view-dist"}`, style: hold ? `min-width:${480 + 120 * nRight}px` : null }, colgroup, el("thead", {}, head), tbody);
+  const table = el("table", { class: "nw-table alloc" }, colgroup, el("thead", {}, head), tbody);
   wireDrag(tbody, save);
-  const scroller = el("div", { class: "table-scroll" }, table);
 
-  body.append(el("div", { class: "card" },
-    el("div", { class: "row", style: "justify-content:space-between" },
-      el("div", {}, el("div", { class: "muted" }, "Distributed"), el("div", { class: "nw-total" }, dollars(total))),
-      el("div", { class: "row", style: "gap:10px" }, addCat, toggle)),
-    // kept (just hidden) in the Holdings view so the rows don't move when you switch
-    el("div", { class: "row move-row", style: hold ? "visibility:hidden" : null }, el("span", {}, "Total to move $"), amt, moveNote),
-    scroller,
-    el("div", { class: "muted dist-help" }, "▸ settings and funds · ☰ drag to reorder (a type can move to another category) · checkbox: leave a type out · $: a fixed amount instead of a percent")));
-  scroller.scrollLeft = scrollX;
+  body.append(el("div", { class: "card dist-card" },
+    el("div", { class: "dist-top" },
+      el("div", {}, el("div", { class: "dist-kicker" }, "Distributed"), el("div", { class: "nw-total" }, dollars(total))),
+      el("div", { class: "move-box" }, el("span", { class: "dist-kicker" }, "Total to move"), el("span", { class: "money-in" }, "$", amt), moveNote),
+      addCat),
+    table,
+    el("div", { class: "muted dist-help" }, "Click a row for its settings (Esc closes) · drag ⠿ to reorder; a subcategory can move to another category · % or $ per target")));
 
   body.append(fundHistoryCard(accts));
+  layoutSpans(body);
   if (focusAfter) {
     const f = body.querySelector(`[data-focus="${focusAfter}"]`);
     focusAfter = null;
     if (f) { f.focus(); if (f.classList.contains("set-name")) f.select(); }
+  }
+}
+
+/**
+ * A subcategory's slider line is the edge between its band and the next one's, so it's drawn down through
+ * the next row to that row's track (only when that row is right below: not across an open settings panel).
+ */
+function layoutSpans(body) {
+  for (const th of body.querySelectorAll(".stk-thumb[data-next]")) {
+    const next = body.querySelector(`.stk[data-id="${th.dataset.next}"]`);
+    if (!next || th.closest("tr").nextElementSibling !== next.closest("tr")) continue;
+    const a = th.parentElement.getBoundingClientRect(), b = next.getBoundingClientRect();
+    if (b.bottom > a.top) { th.style.height = `${b.bottom - a.top + 6}px`; th.classList.add("span"); }
   }
 }
 
@@ -664,9 +694,9 @@ function fundLabel(p, accts) {
 }
 
 /**
- * Drag and drop of rows by their ☰. A category lands before the category it's dropped on (or after it,
- * when dropped on one of its types). A type lands before / after the type it's dropped on, or first in a
- * category when dropped on that category's row.
+ * Drag and drop of rows by their grip. A category lands before the category it's dropped on (or after it,
+ * when dropped on one of its subcategories). A subcategory lands before / after the one it's dropped on, or
+ * first in a category when dropped on that category's row.
  */
 function wireDrag(tbody, save) {
   let mark = null;
@@ -693,7 +723,7 @@ function wireDrag(tbody, save) {
     const h = e.target.closest?.("[data-drag]");
     if (h) h.closest("tr").draggable = true;
   });
-  // a click on ☰ that didn't become a drag: the row mustn't stay draggable (it would steal a slider drag)
+  // a press on the grip that didn't become a drag: the row mustn't stay draggable (it would steal a slider drag)
   tbody.addEventListener("pointerup", () => { for (const tr of tbody.querySelectorAll("tr[draggable]")) tr.draggable = false; });
   tbody.addEventListener("dragstart", (e) => {
     const tr = e.target.closest?.("tr");
@@ -730,8 +760,9 @@ function wireDrag(tbody, save) {
 }
 
 /**
- * Applies a drop to the allocation. A type moved to another category comes in there at 5% (the others make
- * room, keeping their ratios), and the ones it left grow back to 100%, keeping theirs; both in 5% steps.
+ * Applies a drop to the allocation. A subcategory moved to another category comes in there at 5% (the
+ * others make room, keeping their ratios), and the ones it left grow back to 100%, keeping theirs; both
+ * in 5% steps.
  */
 function moveRow(a, drag, place) {
   if (drag.kind === "g") {
