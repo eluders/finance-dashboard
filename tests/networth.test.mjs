@@ -5,7 +5,7 @@ import { runExtractor } from "./helpers/run-extractor.mjs";
 import {
   emptyNetworth, normalizeNetworth, validateNetworth, snapshotsByAccount, effectiveLines, lineValue, series,
   putDated, positions, guessSubclass, defaultAlloc, upgradeAlloc, allocModel, validateAlloc, fitPcts, pushPct, insertPct, removePct,
-  levelTargets, rebalance, fundHistory,
+  levelTargets, listPcts, rebalance, fundHistory,
 } from "../extension/src/lib/networth.js";
 
 const fixture = (name) => fs.readFileSync(new URL(`./fixtures/${name}`, import.meta.url), "utf8");
@@ -193,11 +193,11 @@ test("stacked sliders: 5% steps that always add up to 100; pushing; adding and r
   assert.deepEqual(removePct([60, 20, 20], 1), [75, 25], "the rest keep their ratios, in 5% steps");
 });
 
-test("targets: a category's percent of the total, a fund's of its category, fixed amounts first; Sell / buy", () => {
+test("targets: a category's percent of the total, a fund's of its category, or a fixed amount; lists that don't add up to 100; Sell / buy", () => {
   const a = { v: 2, archived: [{ key: "OLD", group: "s" }], groups: [
     { id: "c", name: "Cash", mode: "usd", pct: 0, usd: 100000, funds: [{ key: "BANK", mode: "pct", pct: 100, usd: null }] },
     { id: "s", name: "Stocks", mode: "pct", pct: 75, usd: null, funds: [{ key: "VTI", mode: "pct", pct: 60, usd: null }, { key: "VXUS", mode: "pct", pct: 40, usd: null }] },
-    { id: "r", name: "Real estate", mode: "pct", pct: 25, usd: null, funds: [{ key: "HOME", mode: "pct", pct: 50, usd: null, off: true }, { key: "REIT", mode: "pct", pct: 50, usd: null }] },
+    { id: "r", name: "Real estate", mode: "pct", pct: 25, usd: null, funds: [{ key: "HOME", mode: "pct", pct: 50, usd: null, off: true }, { key: "REIT", mode: "pct", pct: 100, usd: null }] },
   ] };
   validateAlloc(a);
   const pos = [{ key: "BANK", cents: 300000 }, { key: "VTI", cents: 600000 }, { key: "VXUS", cents: 100000 }, { key: "HOME", cents: 9999900 }, { key: "ODD", cents: 100000 }, { key: "OLD", cents: 5000 }];
@@ -205,12 +205,16 @@ test("targets: a category's percent of the total, a fund's of its category, fixe
   assert.equal(m.total, 1100000, "home is off, OLD is archived; Other (ODD) counts");
   const [c, s, r] = m.groups;
   assert.equal(c.target, 100000, "fixed amount");
-  assert.equal(s.target, 750000, "75% of the $10,000 left");
-  assert.equal(r.target, 250000);
-  assert.deepEqual(s.funds.map((y) => y.target), [450000, 300000]);
-  assert.deepEqual(r.funds.map((y) => [y.on, y.target]), [[false, 0], [true, 250000]], "an off fund has no target; the rest share the category's");
+  assert.equal(s.target, 825000, "75% of the whole $11,000");
+  assert.equal(r.target, 275000);
+  assert.deepEqual(s.funds.map((y) => y.target), [495000, 330000], "a fund's percent is of its category's target");
+  assert.deepEqual(r.funds.map((y) => [y.on, y.target]), [[false, 0], [true, 275000]], "an off fund has no target");
+  const cats = listPcts(a.groups, m.total, m.groups.map((x) => x.on));
+  assert.equal(Math.round(cats.pcts[0] * 100) / 100, 9.09, "a fixed amount counts as the percent it comes to");
+  assert.equal(Math.round(cats.sum * 100) / 100, 109.09, "so the categories add up to more than 100");
+  assert.deepEqual(listPcts(a.groups[2].funds, r.target, [false, true]), { pcts: [null, 100], sum: 100 }, "off funds don't count");
   assert.deepEqual(m.other, { funds: ["ODD"], value: 100000, on: true, target: 0 });
-  assert.deepEqual(levelTargets([{ mode: "usd", usd: 900 }, { mode: "pct", pct: 100 }], 600), [600, 0], "fixed amounts beyond the total are scaled to fit");
+  assert.deepEqual(levelTargets([{ mode: "usd", usd: 900 }, { mode: "pct", pct: 50 }], 600), [900, 300], "nothing is rescaled");
 
   const values = { cash: 300000, us: 600000, intl: 100000, reit: 0, __other: 100000 };
   const goals = { cash: 100000, us: 450000, intl: 300000, reit: 250000, __other: 0 };

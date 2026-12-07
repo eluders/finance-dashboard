@@ -11,7 +11,7 @@ import { el, fmtMoney, fmtDate } from "../extension/src/lib/ui.js";
 import { parseMoneyInput } from "../extension/src/lib/splits.js";
 import {
   emptyNetworth, snapshotsByAccount, effectiveLines, lineValue, series, putDated, asOf, priceOn, ASSETS,
-  positions, accountLabel, defaultAlloc, upgradeAlloc, allocModel, rebalance, pushPct, insertPct, fitStack, STEP, fundHistory, FUND_NAMES,
+  positions, accountLabel, defaultAlloc, upgradeAlloc, allocModel, rebalance, listPcts, fundHistory, FUND_NAMES,
 } from "../extension/src/lib/networth.js";
 import { stackedAreaChart } from "./lib/stack-chart.js";
 
@@ -301,10 +301,10 @@ function linesTable(L, vals, rerender) {
 // quantity × a live price. The grip at the right end drags a row (a fund can go to another category, or
 // from / to Other). "Other" lists every held fund that's in no category. Archived funds count nowhere and
 // are hidden unless "Show archived" is on (they keep their history).
-// Targets: a percent or a fixed amount ("% | $"). Percents are stacked sliders: a category's is its share
-// of the total, a fund's its share of its category; each list's bands sit edge to edge and always add up to
-// 100% (pushPct), in 5% steps. The edge between two funds shows as a line at the end of one row and the
-// start of the next; dragging either moves both.
+// Targets: two columns, Target % and Target $. Click either to type it; the other is worked out from it and
+// shown lighter (the one you typed is the target, mode "pct" | "usd"). A category's percent is of the
+// total, a fund's of its category's target. A list whose percents don't add up to 100 gets a red
+// "(90%/100%)" under its last one. (The stacked sliders that were here are in archive/distribution-sliders.)
 let moveAmount = ""; // "Total to move" (kept while you click around)
 let openRow = null; // "g:<id>", "f:<fund key>" or "other": the one row whose settings are open
 let historyOpen = false;
@@ -332,8 +332,8 @@ const newId = (p) => `${p}-${Date.now().toString(36)}${Math.random().toString(36
 const isPct = (x) => x.mode !== "usd";
 const idOf = (x) => x.id ?? x.key;
 const levelList = (a, key) => (key === "groups" ? a.groups : a.groups.find((g) => `funds:${g.id}` === key)?.funds || []);
-/** Writes a list's new slider percents back onto its percent entries. */
-const setPcts = (list, pcts) => list.filter(isPct).forEach((x, i) => { x.pct = pcts[i]; });
+/** A percent for display: up to `dp` decimals, no trailing zeros. */
+const fmtPct = (p, dp = 1) => `${Number(p.toFixed(dp))}%`;
 const acctName = (a) => `${accountLabel(a)}${a.last4 ? ` …${a.last4}` : ""}`;
 /** "FIDELITY 500 INDEX FUND" → "Fidelity 500 Index Fund" (names some pages shout). */
 const nice = (s) => (s && s === s.toUpperCase() && /[A-Z]{3}/.test(s)
@@ -341,23 +341,20 @@ const nice = (s) => (s && s === s.toUpperCase() && /[A-Z]{3}/.test(s)
   : s);
 
 /**
- * Moves a fund (in a category or in Other) to another category, or to Other (place.other). It comes into a
- * category at 5% (the others make room, keeping their ratios), and the category it left re-fits to 100%;
- * both in 5% steps. place: { other } | { g, first } | { g, f: key, after } | { g, end }.
+ * Moves a fund (in a category or in Other) to a place in a category, or to Other (place.other).
+ * place: { other } | { g, first } | { g, f: key, after } | { g, end }. In another category a percent
+ * target starts at 0% (it was a share of the old one); a fixed amount is kept. Nothing else is changed:
+ * a list that no longer adds up to 100% is flagged on the page.
  */
 function moveFund(a, key, place) {
   const src = a.groups.find((g) => g.funds.some((f) => f.key === key));
   let f = { key, mode: "pct", pct: 0, usd: null };
   if (src) [f] = src.funds.splice(src.funds.findIndex((x) => x.key === key), 1);
-  if (place.other) { if (src) fitStack(src.funds); return; }
+  if (place.other) return;
   const dst = a.groups.find((g) => g.id === place.g);
   const at = place.first ? 0 : place.end ? dst.funds.length : dst.funds.findIndex((x) => x.key === place.f) + (place.after ? 1 : 0);
-  if (src === dst) { dst.funds.splice(at, 0, f); return; }
-  if (src) fitStack(src.funds);
-  if (!isPct(f)) { dst.funds.splice(at, 0, f); return; }
-  const pcts = insertPct(dst.funds.filter(isPct).map((x) => x.pct), dst.funds.slice(0, at).filter(isPct).length, STEP);
+  if (src !== dst && isPct(f)) f.pct = 0;
   dst.funds.splice(at, 0, f);
-  setPcts(dst.funds, pcts);
 }
 
 export function renderDistribution(body) {
@@ -447,122 +444,72 @@ export function renderDistribution(body) {
   if (m.other.on) for (const k of m.other.funds) if (info.get(k)?.cents) { values[`o:${k}`] = info.get(k).cents; goals[`o:${k}`] = 0; }
   const full = rebalance(values, goals);
 
-  // ---- the stacked bars ----
-  // One bar per list (the categories; a category's funds), drawn on each row. Fixed amounts take their share
-  // of `base` (the total, or the category's target) at the right end of the bar; the percent entries share
-  // what's left, so their bands shrink to make room (a percent is of what's left; labels show the share of
-  // the whole bar). Mirrors levelTargets: fixed amounts beyond the base are scaled to fit.
-  const geom = (list, base, onOf) => {
-    const fx = list.filter((x) => !isPct(x) && onOf(x));
-    const fsum = fx.reduce((a, x) => a + Math.max(0, x.usd || 0), 0);
-    const scale = base > 0 && fsum > base ? base / fsum : 1;
-    const share = new Map(fx.map((x) => [idOf(x), base > 0 ? ((Math.max(0, x.usd || 0) * scale) / base) * 100 : 0]));
-    const restW = Math.max(0, 100 - [...share.values()].reduce((a, b) => a + b, 0));
-    const start = new Map();
-    let c = restW;
-    for (const x of fx) { start.set(idOf(x), c); c += share.get(idOf(x)); }
-    return { rest: restW / 100, restW, share, start };
+  // ---- targets: Target % and Target $, either one typed, the other worked out (lighter) ----
+  /** A target you click to edit: plain text until clicked; Enter / leaving saves, Esc cancels. */
+  const clickEdit = ({ label, focusKey, text, raw, dep, title, parse, bad, onSave }) => {
+    const show = el("span", { class: `tgt-edit${dep ? " dep" : ""}`, tabindex: "0", role: "button", "aria-label": label, "data-focus": focusKey, title }, text);
+    const open = () => {
+      const input = el("input", { class: "tgt-input", inputmode: "decimal", value: raw, "aria-label": label });
+      let done = false;
+      const finish = (keep) => {
+        if (done) return;
+        done = true;
+        const t = input.value.trim();
+        if (keep && t !== raw && t !== "") {
+          const v = parse(t);
+          if (v == null) ctx.setStatus(`"${t}" isn't ${bad}.`, "bad");
+          else { focusAfter = focusKey; onSave(v); return; }
+        }
+        input.replaceWith(show);
+        if (keep !== null) show.focus();
+      };
+      input.onkeydown = (e) => {
+        if (e.key === "Enter") { e.preventDefault(); finish(true); }
+        else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); finish(false); }
+      };
+      input.onblur = () => finish(true);
+      show.replaceWith(input);
+      input.focus();
+      input.select();
+    };
+    show.addEventListener("click", open);
+    show.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " " || e.key === "F2") { e.preventDefault(); open(); } });
+    return show;
   };
-  const fmtShare = (v) => `${Math.abs(v - Math.round(v)) < 0.05 ? Math.round(v) : v.toFixed(1)}%`;
-  const fixedZone = (G) => (G.restW < 100 ? el("div", { class: "stk-fixed-zone", style: `left:${G.restW}%` }) : null);
-  /** A fixed amount's band: its width is its share of the base; the amount is edited right on it. */
-  const fixedBar = (key, item, name, color, sub, G, find) => {
-    const w = G.share.get(idOf(item)) ?? 0, s = G.start.get(idOf(item)) ?? G.restW;
-    const inp = el("input", { class: "stk-usd", inputmode: "decimal", value: item.usd ? (item.usd / 100).toLocaleString("en-US") : "", placeholder: "0", "aria-label": `${name} target $`, "data-focus": `usd:${key}:${idOf(item)}`, title: `${fmtShare(w)} of the bar` });
-    inp.onchange = () => {
-      const cents = inp.value.trim() ? parseMoneyInput(inp.value) : 0;
-      if (cents == null) { ctx.setStatus(`"${inp.value}" isn't an amount.`, "bad"); inp.value = item.usd ? (item.usd / 100).toLocaleString("en-US") : ""; return; }
-      focusAfter = null;
-      save((a) => { find(a).usd = cents || null; });
-    };
-    inp.onkeydown = (e) => { if (e.key === "Enter") inp.blur(); };
-    return el("div", { class: `stk ${sub ? "stk-sub" : "stk-cat"}`, style: `--c:${color};--rest:${G.restW}%` }, fixedZone(G),
-      el("div", { class: "stk-band fixed", style: `left:${s}%;width:${w}%` }),
-      el("div", { class: "stk-usd-wrap", style: `left:min(${s}%, calc(100% - 96px))` }, "$", inp));
-  };
-  const drawers = new Map(); // list key → [draw(pcts)]
-  const slider = (key, list, item, name, color, sub, G) => {
-    const stack = list.filter(isPct);
-    const k = stack.indexOf(item);
-    const band = el("div", { class: "stk-band" }, el("span", { class: "stk-lab" }));
-    const edgeOf = (pcts, e) => pcts.slice(0, e + 1).reduce((a, b) => a + b, 0); // where boundary e is (in percent units)
-    let cur = stack.map((x) => x.pct);
-    const thumbs = [];
-    const mk = (edge, label, cls) => {
-      const t = el("div", { class: `stk-thumb ${cls}`, tabindex: "0", role: "slider", "aria-label": label, "aria-valuemin": "0", "aria-valuemax": "100",
-        "data-focus": `thumb:${key}:${idOf(item)}:${cls}`, title: "Drag (or ← →) to move this edge; it pushes the ones next to it" });
-      thumbs.push({ t, edge });
-      let from = null; // the percents when the drag started (so dragging back un-pushes)
-      // pointer → percent of what's left after the fixed amounts
-      const at = (e) => { const r = track.getBoundingClientRect(); return r.width && G.rest ? ((e.clientX - r.left) / r.width) * 100 / G.rest : null; };
-      t.addEventListener("pointerdown", (e) => { e.preventDefault(); t.setPointerCapture?.(e.pointerId); from = cur; t.classList.add("active"); });
-      t.addEventListener("pointermove", (e) => { if (!from) return; const v = at(e); if (v != null) { const next = pushPct(from, edge, v); for (const f of drawers.get(key)) f(next); } });
-      const end = () => { if (!from) return; from = null; t.classList.remove("active"); done(cur, cls); };
-      t.addEventListener("pointerup", end);
-      t.addEventListener("pointercancel", end);
-      t.addEventListener("keydown", (e) => {
-        const dir = { ArrowRight: 1, ArrowUp: 1, ArrowLeft: -1, ArrowDown: -1 }[e.key];
-        if (!dir) return;
-        e.preventDefault();
-        done(pushPct(cur, edge, edgeOf(cur, edge) + dir * STEP), cls);
-      });
-      return t;
-    };
-    // the end of this band; for a fund, also its start (the end of the one above: the two move together)
-    const endT = k < stack.length - 1 ? mk(k, `${name} target %`, "end") : null;
-    const startT = sub && k > 0 ? mk(k - 1, `${name} target % (start)`, "start") : null;
-    const track = el("div", { class: `stk ${sub ? "stk-sub" : "stk-cat"}`, style: `--c:${color};--rest:${G.restW}%` }, fixedZone(G), band, startT, endT);
-    const R = G.rest;
-    const draw = (pcts) => {
-      cur = pcts;
-      const start = pcts.slice(0, k).reduce((a, b) => a + b, 0), p = pcts[k];
-      band.style.left = `${start * R}%`;
-      band.style.width = `${p * R}%`;
-      band.firstChild.textContent = fmtShare(p * R);
-      band.title = R < 1 ? `${p}% of what's left after the fixed amounts` : "";
-      band.classList.toggle("narrow", p * R < 10);
-      band.classList.toggle("zero", p === 0);
-      for (const { t, edge } of thumbs) { const b = edgeOf(pcts, edge); t.style.left = `${b * R}%`; t.setAttribute("aria-valuenow", String(b)); t.setAttribute("aria-valuetext", `${p}%`); }
-    };
-    draw(cur);
-    if (!drawers.has(key)) drawers.set(key, []);
-    drawers.get(key).push(draw);
-    const done = (pcts, cls) => {
-      focusAfter = `thumb:${key}:${idOf(item)}:${cls}`;
-      if (pcts.every((p, i) => p === stack[i].pct)) { rerender(); return; }
-      save((a) => setPcts(levelList(a, key), pcts));
-    };
-    return track;
-  };
-
-  /** The Target cell: "% | $", then the list's bar: a slider, or a fixed amount. base: what the list's targets share. */
-  const targetCell = (key, list, item, name, color, target, base, sub, onOf) => {
+  const parsePct = (t) => { const n = Number(t.replace(/[%\s,]/g, "")); return Number.isFinite(n) && n >= 0 && n <= 1000 ? n : null; };
+  const parseUsd = (t) => { const c = parseMoneyInput(t); return c != null && c >= 0 ? c : null; };
+  /** "(90%/100%)" in red under a list's last percent, when the list doesn't add up to 100. */
+  const sumNote = (sum) => el("div", { class: "sum-off", title: `These add up to ${fmtPct(sum)}, not 100%` }, `(${fmtPct(sum)}/100%)`);
+  /**
+   * The two target cells of one row. key: the list ("groups" or "funds:<id>"); item: the category / fund;
+   * target: its target in cents; share: its percent of the list's base (null if it doesn't count);
+   * on: whether it counts; note: the list's sum, when this is the last row and it's off 100.
+   */
+  const targetCells = (key, item, name, target, share, on, note) => {
     const usdMode = item.mode === "usd";
     const find = (a) => levelList(a, key).find((x) => idOf(x) === idOf(item));
-    const toUsd = () => save((a) => {
-      const it = find(a);
-      it.mode = "usd";
-      it.usd = Math.round(target / 10000) * 10000 || null; // starts at today's target, to the $100
-      fitStack(levelList(a, key));
-    });
-    const toPct = () => save((a) => {
-      // back to a slider, at about the share its amount was (the others make room)
-      const l = levelList(a, key);
-      const it = find(a);
-      const share = base ? (target / base) * 100 : STEP;
-      const others = l.filter((x) => isPct(x) && x !== it).map((x) => x.pct);
-      it.mode = "pct";
-      it.usd = null;
-      setPcts(l, insertPct(others, l.filter(isPct).indexOf(it), Math.max(STEP, share)));
-    });
-    const pBtn = el("button", { class: `kind${usdMode ? "" : " on"}`, "aria-pressed": String(!usdMode), "aria-label": `${name}: percent target`, title: "A percent" }, "%");
-    const dBtn = el("button", { class: `kind${usdMode ? " on" : ""}`, "aria-pressed": String(usdMode), "aria-label": `${name}: fixed dollar target`, title: "A fixed dollar amount" }, "$");
-    pBtn.onclick = () => { if (usdMode) toPct(); };
-    dBtn.onclick = () => { if (!usdMode) toUsd(); };
-    const G = geom(list, base, onOf);
-    const ctl = usdMode ? fixedBar(key, item, name, color, sub, G, find) : slider(key, list, item, name, color, sub, G);
-    return el("td", { class: "tgt" }, el("div", { class: "tgt-in" }, el("span", { class: "kinds" }, pBtn, dBtn), ctl));
+    const pctText = usdMode ? (on && share != null ? fmtPct(share) : "—") : fmtPct(item.pct || 0, 2);
+    const usdText = usdMode ? dollars(item.usd || 0) : on ? dollars(target) : "—";
+    const pctCell = el("td", { class: "num c-tgtp" }, clickEdit({
+      label: `${name} target %`, focusKey: `pct:${key}:${idOf(item)}`, text: pctText, dep: usdMode,
+      raw: usdMode ? (share != null ? String(Number(share.toFixed(2))) : "") : String(item.pct || 0),
+      title: usdMode ? "Worked out from the dollar target; click to set a percent instead" : key === "groups" ? "Percent of the total; click to change" : "Percent of its category's target; click to change",
+      parse: parsePct, bad: "a percent",
+      onSave: (v) => save((a) => { const it = find(a); it.mode = "pct"; it.pct = v; it.usd = null; }),
+    }), note != null ? sumNote(note) : null);
+    const usdCell = el("td", { class: "num c-tgtv" }, clickEdit({
+      label: `${name} target $`, focusKey: `usd:${key}:${idOf(item)}`, text: usdText, dep: !usdMode,
+      raw: usdMode ? String((item.usd || 0) / 100) : on ? String(Math.round(target / 100)) : "",
+      title: usdMode ? "A fixed amount; click to change" : "Worked out from the percent; click to set a fixed amount instead",
+      parse: parseUsd, bad: "an amount",
+      onSave: (c) => save((a) => { const it = find(a); it.mode = "usd"; it.usd = c; }),
+    }));
+    return [pctCell, usdCell];
   };
+  // each list's percents (fixed amounts as the percent they come to) and whether they add up to 100
+  const off100 = (sum) => Math.abs(sum - 100) >= 0.05;
+  const catPcts = listPcts(m.groups.map((x) => x.g), total);
+  const lastCat = m.groups.length - 1;
 
   const moveCells = {}; // fund key, "o:<key>", "g:<id>" or "__other" → td
   const fmtMove = (v) => (v ? `${v > 0 ? "Buy" : "Sell"} ${dollars(Math.abs(v))}` : "—");
@@ -767,12 +714,8 @@ export function renderDistribution(body) {
     const saved = savedValues(key);
     return settingsRow(`f:${key}`, attrs, color, head, ident.childNodes.length ? ident : null, entry,
       section("How it's valued", el("ul", { class: "how" }, howValued(key).map((t) => el("li", {}, t)))),
-      saved.length ? section(`Saved values (${saved.length})`, el("table", { class: "mini-hist" }, el("tbody", {}, saved.slice(0, 8).map((v, i) => {
-        const prev = saved.slice(i + 1).find((p) => p.where === v.where || (l?.kind === "qty")); // the same account's previous value
-        const ch = prev ? v.cents - prev.cents : null;
-        return el("tr", {}, el("td", {}, fmtDate(v.date)), el("td", { class: "muted" }, v.where), el("td", { class: "num" }, dollars(v.cents)),
-          el("td", { class: `num ${ch > 0 ? "good" : ch < 0 ? "bad" : "muted"}` }, ch ? `${ch > 0 ? "+" : "−"}${dollars(Math.abs(ch)).replace("−", "")}` : ""));
-      })))) : null);
+      saved.length ? section(`Saved values (${saved.length})`, el("table", { class: "mini-hist" }, el("tbody", {}, saved.slice(0, 8).map((v) =>
+        el("tr", {}, el("td", {}, fmtDate(v.date)), el("td", { class: "muted" }, v.where), el("td", { class: "num" }, dollars(v.cents))))))) : null);
   };
 
   // ---- categories and their funds ----
@@ -784,8 +727,7 @@ export function renderDistribution(body) {
         g.funds.length ? null : el("span", { class: "muted hint" }, "no funds yet: drag some here")),
       el("td", { class: "num hit" }, dollars(x.value)),
       el("td", { class: "num hit" }, x.on ? `${pct(x.value).toFixed(1)}%` : "—"),
-      targetCell("groups", alloc.groups, g, g.name, color, x.target, total, false, (c) => m.groups.find((z) => z.g.id === c.id)?.on),
-      el("td", { class: "num tgt-val" }, x.on ? dollars(x.target) : "—"),
+      ...targetCells("groups", g, g.name, x.target, catPcts.pcts[gi], true, gi === lastCat && off100(catPcts.sum) ? catPcts.sum : null),
       (moveCells[`g:${g.id}`] = el("td", { class: "num move-cell", title: "Net for this category" })),
       grip("g", g.id, g.name)]));
     if (openRow === `g:${g.id}`) {
@@ -793,10 +735,12 @@ export function renderDistribution(body) {
         el("div", { class: "set-line" }, el("span", { class: "set-label" }, "Category"),
           textInput(g.name, "Category name", `name:g:${g.id}`, (v) => { if (!v) return rerender(); save((a) => { a.groups.find((y) => y.id === g.id).name = v; }); }),
           el("span", { class: "spacer" }),
-          delButton(g.id, "category", () => { openRow = null; save((a) => { a.groups = a.groups.filter((y) => y.id !== g.id); fitStack(a.groups); }); })),
+          delButton(g.id, "category", () => { openRow = null; save((a) => { a.groups = a.groups.filter((y) => y.id !== g.id); }); })),
         el("div", { class: "muted set-note" }, g.funds.length ? "Deleting it moves its funds to Other." : "Drag funds here by their grip (⠿), or pick this category in a fund's settings.")));
     }
-    for (const y of x.funds) {
+    const fp = listPcts(x.funds.map((y) => y.f), x.target, x.funds.map((y) => y.on));
+    const lastOn = x.funds.findLastIndex((y) => y.on);
+    x.funds.forEach((y, fi) => {
       const f = y.f;
       const lb = labelOf(f.key);
       const held = info.get(f.key)?.pos.length;
@@ -804,12 +748,11 @@ export function renderDistribution(body) {
         hit(`f:${f.key}`, lb.main, ...nameCell(f.key, !y.on ? el("span", { class: "muted hint" }, "left out") : !held ? el("span", { class: "muted hint" }, "not held now") : null)),
         el("td", { class: "num hit" }, y.value ? dollars(y.value) : "—"),
         el("td", { class: "num hit" }, y.on && y.value ? `${pct(y.value).toFixed(1)}%` : ""),
-        targetCell(`funds:${g.id}`, g.funds, f, lb.main, color, y.target, x.target, true, (z) => !z.off),
-        el("td", { class: "num tgt-val" }, y.on ? dollars(y.target) : "—"),
+        ...targetCells(`funds:${g.id}`, f, lb.main, y.target, fp.pcts[fi], y.on, fi === lastOn && off100(fp.sum) ? fp.sum : null),
         (moveCells[f.key] = el("td", { class: "num move-cell" })),
         grip("f", f.key, lb.main)]));
       if (openRow === `f:${f.key}`) rows.push(fundPanel(f.key, { gid: g.id }, color, { "data-g": g.id }));
-    }
+    });
   });
 
   // ---- Other: held funds in no category (no target; drag them into a category) ----
@@ -820,8 +763,8 @@ export function renderDistribution(body) {
         el("span", { class: "muted hint" }, o.funds.length ? `${o.funds.length} fund${o.funds.length === 1 ? "" : "s"} in no category` : "every fund is in a category")),
       el("td", { class: "num hit" }, o.value ? dollars(o.value) : "—"),
       el("td", { class: "num hit" }, o.on && o.value ? `${pct(o.value).toFixed(1)}%` : ""),
-      el("td", { class: "muted tgt other-note" }, o.funds.length ? "No target: drag these into a category" : ""),
-      el("td", { class: "num tgt-val" }, "—"),
+      el("td", { class: "num c-tgtp muted", title: "No target: drag these into a category" }, "—"),
+      el("td", { class: "num c-tgtv muted" }, "—"),
       (moveCells.__other = el("td", { class: "num move-cell" })),
       el("td", { class: "grip-cell" })]));
     if (openRow === "other") {
@@ -837,8 +780,8 @@ export function renderDistribution(body) {
         hit(`f:${k}`, lb.main, ...nameCell(k)),
         el("td", { class: "num hit" }, v ? dollars(v) : "—"),
         el("td", { class: "num hit" }, o.on && v ? `${pct(v).toFixed(1)}%` : ""),
-        el("td", { class: "tgt muted" }, ""),
-        el("td", { class: "num tgt-val" }, "—"),
+        el("td", { class: "num c-tgtp muted" }, "—"),
+        el("td", { class: "num c-tgtv muted" }, "—"),
         (moveCells[`o:${k}`] = el("td", { class: "num move-cell" })),
         grip("f", k, lb.main)]));
       if (openRow === `f:${k}`) rows.push(fundPanel(k, "other", OTHER_COLOR, { "data-other": "1" }));
@@ -849,25 +792,25 @@ export function renderDistribution(body) {
   if (showArchived && m.archived.length) {
     rows.push(el("tr", { class: "dist-class archived-head", "data-row": "archived", style: `--c:${OTHER_COLOR}` },
       el("td", { class: "c-name" }, el("div", { class: "nm" }, el("span", { class: "dot" }), el("span", { class: "cat-name" }, "Archived"), el("span", { class: "muted hint" }, "not counted anywhere"))),
-      el("td", { class: "num" }, ""), el("td", {}), el("td", {}), el("td", {}), el("td", {}), el("td", {})));
+      el("td", { class: "num" }, ""), el("td", {}), el("td", { class: "c-tgtp" }), el("td", {}), el("td", {}), el("td", {})));
     for (const x of m.archived) {
       const lb = labelOf(x.key);
       rows.push(mainRow(`f:${x.key}`, { class: "dist-sub archived", "data-archived": "1", style: `--c:${OTHER_COLOR}` }, [
         hit(`f:${x.key}`, lb.main, ...nameCell(x.key)),
         el("td", { class: "num hit" }, x.value ? dollars(x.value) : "—"),
         el("td", { class: "num hit" }, ""),
-        el("td", {}), el("td", {}), el("td", {}), el("td", {})]));
+        el("td", { class: "c-tgtp" }), el("td", {}), el("td", {}), el("td", {})]));
       if (openRow === `f:${x.key}`) rows.push(fundPanel(x.key, "archived", OTHER_COLOR, { "data-archived": "1" }));
     }
   }
 
   // ---- Sell / buy, from one "Total to move" ----
   const amt = el("input", { class: "nw-input", inputmode: "decimal", value: moveAmount, placeholder: full.needed ? dollars(full.needed).replace("$", "") : "0", "aria-label": "Total to move" });
-  const moveNote = el("span", { class: "muted" });
+  const moveNote = el("span", { class: "move-note muted" });
   const drawMoves = () => {
     const raw = moveAmount.trim();
     const cents = raw ? parseMoneyInput(raw) : null;
-    if (raw && cents == null) { moveNote.textContent = "That isn't an amount."; moveNote.className = "bad"; return; }
+    if (raw && cents == null) { moveNote.textContent = "That isn't an amount."; moveNote.className = "move-note bad"; return; }
     const p = rebalance(values, goals, cents);
     const paint = (td, v) => { if (!td) return; td.textContent = fmtMove(v); td.className = `num move-cell ${v > 0 ? "good" : v < 0 ? "bad" : "muted"}`; };
     for (const x of m.groups) {
@@ -877,7 +820,7 @@ export function renderDistribution(body) {
     let otherNet = 0;
     for (const k of m.other.funds) { const v = p.moves[`o:${k}`] || 0; otherNet += v; paint(moveCells[`o:${k}`], v); }
     paint(moveCells.__other, otherNet);
-    moveNote.className = "muted";
+    moveNote.className = "move-note muted";
     moveNote.textContent = !p.needed ? "Everything is on target."
       : cents == null ? `Blank = a full rebalance: ${dollars(p.needed)} moves.`
       : cents > p.needed ? `Only ${dollars(p.needed)} needs to move to reach the target; showing that.`
@@ -886,16 +829,12 @@ export function renderDistribution(body) {
   amt.oninput = () => { moveAmount = amt.value; drawMoves(); };
   drawMoves();
 
-  const addCat = el("button", { title: "Add a category (it starts at 5%; the others make room)" }, "+ Category");
+  const addCat = el("button", { title: "Add a category (it starts at 0%)" }, "+ Category");
   addCat.onclick = () => {
     const id = newId("g");
     openRow = `g:${id}`;
     focusAfter = `name:g:${id}`;
-    save((a) => {
-      const pcts = insertPct(a.groups.filter(isPct).map((g) => g.pct), a.groups.filter(isPct).length, STEP);
-      a.groups.push({ id, name: "New category", mode: "pct", pct: 0, usd: null, funds: [] });
-      setPcts(a.groups, pcts);
-    });
+    save((a) => { a.groups.push({ id, name: "New category", mode: "pct", pct: 0, usd: null, funds: [] }); });
   };
   const addFund = el("button", { title: "A fund you enter yourself: a dollar amount, or a quantity × a live price (it also counts on the Net worth tab)" }, "+ Custom fund");
   addFund.onclick = () => {
@@ -911,9 +850,9 @@ export function renderDistribution(body) {
   };
 
   const head = el("tr", {}, el("th", { class: "c-name" }, "Category / fund"), el("th", { class: "num" }, "Value"), el("th", { class: "num" }, "Now"),
-    el("th", { class: "tgt", title: "A category's slider is its share of the total; a fund's is its share of its category. Each list adds up to 100%." }, "Target"),
-    el("th", { class: "num" }, "Target $"), el("th", { class: "num" }, "Sell / buy"), el("th", {}));
-  const colgroup = el("colgroup", {}, ["c-name", "c-val", "c-now", "c-tgt", "c-tgtv", "c-move", "c-grip"].map((c) => el("col", { class: c })));
+    el("th", { class: "num c-tgtp", title: "A category's percent is of the total; a fund's is of its category's target. Each list should add up to 100%." }, "Target %"),
+    el("th", { class: "num", title: "Click a target to change it; the other column follows (lighter)" }, "Target $"), el("th", { class: "num" }, "Sell / buy"), el("th", {}));
+  const colgroup = el("colgroup", {}, ["c-name", "c-val", "c-now", "c-tgtp", "c-tgtv", "c-move", "c-grip"].map((c) => el("col", { class: c })));
   const tbody = el("tbody", {}, rows);
   const table = el("table", { class: "nw-table alloc" }, colgroup, el("thead", {}, head), tbody);
   wireDrag(tbody, save);
@@ -928,7 +867,7 @@ export function renderDistribution(body) {
       el("div", { class: "move-box" }, el("span", { class: "dist-kicker" }, "Total to move"), el("span", { class: "money-in" }, "$", amt), moveNote),
       el("div", { class: "row top-btns" }, addFund, addCat)),
     table,
-    el("div", { class: "row dist-foot" }, el("span", { class: "muted dist-help" }, "Click a row for its settings (Esc closes) · drag ⠿ to move a row; a fund can go to another category · % or $ per target"), el("span", { class: "spacer" }), archBtn)));
+    el("div", { class: "row dist-foot" }, el("span", { class: "muted dist-help" }, "Click a row for its settings (Esc closes) · click a target % or $ to change it · drag ⠿ to move a row"), el("span", { class: "spacer" }), archBtn)));
 
   body.append(fundHistoryCard(accts, labelOf, new Set(m.archived.map((x) => x.key))));
   if (focusAfter) {

@@ -1,0 +1,37 @@
+/* ARCHIVED (2026-12-06): styles for archive/distribution-sliders/sliders.js (were in web/styles.css). */
+/* "% | $" */
+.tgt-in { display: flex; align-items: center; gap: 12px; padding-right: 10px; }
+.kinds { flex: none; display: inline-flex; border: 1px solid #d3d6de; border-radius: 6px; overflow: hidden; background: #fff; }
+.kind { border: 0; border-radius: 0; width: 22px; height: 20px; padding: 0; font-size: 11px; font-weight: 700; color: var(--muted); background: transparent; }
+.kind + .kind { border-left: 1px solid #d3d6de; }
+.kind.on { background: #3a3f4b; color: #fff; }
+.usd-box { display: flex; align-items: center; gap: 4px; font-size: 13px; font-weight: 600; }
+/* stacked sliders; a notch every 5% (stronger every 25%) */
+.stk { position: relative; flex: 1; }
+.stk::after { content: ""; position: absolute; left: 0; width: var(--rest, 100%); pointer-events: none;
+  background-image: repeating-linear-gradient(to right, rgba(30, 35, 50, .35) 0 1px, transparent 1px 25%),
+    repeating-linear-gradient(to right, rgba(30, 35, 50, .2) 0 1px, transparent 1px 5%); }
+.stk-cat { height: 16px; border-radius: 8px; background: #eceef2; }
+.stk-cat::after { top: 0; bottom: 0; border-radius: 8px; }
+.stk-cat .stk-band { position: absolute; top: 0; bottom: 0; border-radius: 8px; background: color-mix(in srgb, var(--c) 60%, #fff); display: flex; align-items: center; justify-content: center; }
+.stk-cat .stk-lab { font-size: 10.5px; font-weight: 700; color: #1d1d1f; position: relative; z-index: 1; }
+/* a fund's band: light gray on a thin baseline */
+.stk-sub { height: 20px; }
+.stk-sub::before { content: ""; position: absolute; left: 0; right: 0; top: 9px; height: 2px; border-radius: 1px; background: #e1e4ea; }
+.stk-sub::after { top: 7px; height: 6px; }
+.stk-sub .stk-band { position: absolute; top: 1px; bottom: 1px; border-radius: 5px; background: #dfe2e8; display: flex; align-items: center; justify-content: center; }
+.stk-sub .stk-band.zero { background: none; }
+.stk-sub .stk-lab { position: relative; z-index: 1; font-size: 11px; font-weight: 600; color: #3a3f4b; }
+/* fixed amounts: at the right end of the bar (hatched), their width = their share; the amount is typed on it */
+.stk-fixed-zone { position: absolute; top: 0; bottom: 0; right: 0; border-radius: 0 8px 8px 0; background: repeating-linear-gradient(135deg, rgba(30, 35, 50, .07) 0 3px, transparent 3px 7px); }
+.stk-band.fixed { box-shadow: inset 0 0 0 1.5px rgba(30, 35, 50, .35); }
+.stk-usd-wrap { position: absolute; top: 50%; transform: translateY(-50%); z-index: 2; display: flex; align-items: center; gap: 2px; font-size: 12px; font-weight: 600; color: #3a3f4b; }
+input.stk-usd { width: 84px; height: 22px; padding: 0 6px; font-size: 12px; font-weight: 600; text-align: right; background: rgba(255, 255, 255, .92); }
+.stk-band.narrow .stk-lab { position: absolute; left: calc(100% + 10px); }
+.stk-cat .stk-band.narrow .stk-lab { color: var(--muted); }
+/* the line you drag: a wide grab area around a thin line */
+.stk-thumb { position: absolute; top: -6px; height: calc(100% + 12px); width: 16px; margin-left: -8px; cursor: ew-resize; touch-action: none; z-index: 2; }
+.stk-thumb::before { content: ""; position: absolute; left: 6px; top: 0; bottom: 0; width: 4px; border-radius: 2px; background: #3a3f4b; box-shadow: 0 0 0 1.5px #fff; }
+.stk-thumb:hover::before, .stk-thumb.active::before { background: var(--accent); }
+.stk-thumb:focus-visible { outline: none; }
+.stk-thumb:focus-visible::before { background: var(--accent); box-shadow: 0 0 0 1.5px #fff, 0 0 0 4px rgba(47, 91, 211, .3); }

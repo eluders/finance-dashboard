@@ -346,14 +346,17 @@ export function positions(lines, nw, snaps, today) {
 //   { v: 2, groups: [Category], otherOff?: true, archived: [{ key, group }], desc: { <fund key>: text } }
 //   Category: { id, name, mode: "pct" | "usd", pct, usd, funds: [Fund] }
 //   Fund:     { key, mode, pct, usd, off?: true }     off = left out of every total
-// A target is a percent or a fixed dollar amount (usd, in cents). Percents move in 5% steps and, among one
-// list's percent entries, add up to 100: a category's percent is of what's left of the total after the
-// fixed amounts; a fund's percent is of its category's target (after its fixed funds). Funds that aren't in
+// A target is a percent or a fixed dollar amount (usd, in cents), whichever the user typed last (`mode`); the
+// other is shown as worked out from it. A category's percent is of the total; a fund's percent is of its
+// category's target. Each list's percents (fixed amounts counted as the percent they come to) should add up
+// to 100; the page flags a list that doesn't (listPcts) and nothing rescales it. Funds that aren't in
 // a category (and aren't archived) are in "Other", which has no target of its own (otherOff leaves it out).
 // Archived funds are in no category and count nowhere; `group` is where they were (for unarchiving).
 // desc: the user's own description of a fund (else the extracted name, else FUND_NAMES).
 // Before v2, categories held "types", each a list of fund keys (upgradeAlloc converts); before any edit
 // alloc is null and defaultAlloc builds a v1 one from the built-in classes.
+// STEP, fitPcts, pushPct, insertPct and removePct are for the stacked sliders, now archived
+// (archive/distribution-sliders); fitStack is still used when upgrading v1.
 export const STEP = 5;
 
 /** Percents → multiples of 5 adding up to `total`, keeping their ratios (largest remainder). All zero: equal shares. */
@@ -411,19 +414,18 @@ export function fitStack(items) {
   return items;
 }
 
-/**
- * Target cents for each item of one list: fixed amounts first (scaled down if they're more than `base`),
- * then what's left by percent, among the items that count (on[i]); their percents are scaled to cover it.
- */
+/** Target cents for each item of one list: a fixed amount, or its percent of `base`. Items that don't count (on[i] false) get 0. */
 export function levelTargets(items, base, on = items.map(() => true)) {
-  base = Math.max(0, base);
-  const fixed = items.reduce((a, x, i) => a + (on[i] && x.mode === "usd" ? Math.max(0, x.usd || 0) : 0), 0);
-  const scale = fixed > base ? base / fixed : 1;
-  const rest = Math.max(0, base - fixed * scale);
-  const psum = items.reduce((a, x, i) => a + (on[i] && x.mode !== "usd" ? Math.max(0, x.pct || 0) : 0), 0);
-  return items.map((x, i) => (!on[i] ? 0
-    : x.mode === "usd" ? Math.round(Math.max(0, x.usd || 0) * scale)
-    : psum ? Math.round((rest * Math.max(0, x.pct || 0)) / psum) : 0));
+  return items.map((x, i) => (!on[i] ? 0 : x.mode === "usd" ? Math.max(0, x.usd || 0) : Math.round((Math.max(0, base) * Math.max(0, x.pct || 0)) / 100)));
+}
+
+/**
+ * Each item's target as a percent of `base` (a fixed amount → the percent it comes to; null when it doesn't
+ * count, or a fixed amount with no base), and their sum: a list should add up to 100.
+ */
+export function listPcts(items, base, on = items.map(() => true)) {
+  const pcts = items.map((x, i) => (!on[i] ? null : x.mode === "usd" ? (base > 0 ? (Math.max(0, x.usd || 0) / base) * 100 : null) : Math.max(0, +x.pct || 0)));
+  return { pcts, sum: pcts.reduce((a, p) => a + (p || 0), 0) };
 }
 
 /** Today's value of each fund (summed over the accounts it's in). */
@@ -437,8 +439,8 @@ export function fundValues(pos) {
  * Today's allocation against the targets (alloc v2). pos: positions(). Returns
  * { total, groups: [{ g, value, target, on, funds: [{ f, value, target, on }] }],
  *   other: { funds: [key], value, on, target: 0 }, archived: [{ key, group, value }] }.
- * Funds that are off don't count anywhere (their `value` is still reported, for display). A category counts
- * only if one of its funds does. Other: held funds in no category and not archived, largest first.
+ * Funds that are off don't count anywhere (their `value` is still reported, for display). A category's `on`:
+ * one of its funds counts (its target is there either way). Other: held funds in no category and not archived, largest first.
  */
 export function allocModel(alloc, pos) {
   const cents = fundValues(pos);
@@ -451,7 +453,7 @@ export function allocModel(alloc, pos) {
   const otherFunds = [...cents.keys()].filter((k) => !placed.has(k) && !archived.has(k)).sort((a, b) => cents.get(b) - cents.get(a));
   const other = { funds: otherFunds, value: otherFunds.reduce((a, k) => a + cents.get(k), 0), on: !alloc.otherOff, target: 0 };
   const total = groups.reduce((a, x) => a + x.value, 0) + (other.on ? other.value : 0);
-  const gt = levelTargets(groups.map((x) => x.g), total, groups.map((x) => x.on));
+  const gt = levelTargets(groups.map((x) => x.g), total); // a category's target stands even before it holds anything
   groups.forEach((x, i) => {
     x.target = gt[i];
     const ft = levelTargets(x.funds.map((y) => y.f), x.target, x.funds.map((y) => y.on));
