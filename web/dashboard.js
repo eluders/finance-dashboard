@@ -14,7 +14,7 @@ import { initCellSelect, isSelected, isCopied, render as renderSelection } from 
 import { initAi, renderAiPanel, renderLogs, isPanelOpen, openPanel, review, toggleProposal } from "./ai-panel.js";
 import { catPicker, pickerIds, describeSelection, UNCAT } from "./cat-picker.js";
 import { initNetworth, setNetworthData, renderNetworth, renderDistribution, applyContribCategories } from "./networth-page.js";
-import { emptyNetworth } from "../extension/src/lib/networth.js";
+import { emptyNetworth, normalizeNetworth } from "../extension/src/lib/networth.js";
 
 const $ = (id) => document.getElementById(id);
 let accounts = [], txns = [], cats = { version: 2, groups: [] }, catIdx = new Map(), catOptionsHtml = "";
@@ -170,7 +170,7 @@ async function load() {
   }
   if (outboxState.categories) cats = outboxState.categories.doc;
   if (outboxState.budget) budget = outboxState.budget.doc;
-  if (outboxState.networth) networth = outboxState.networth.doc;
+  if (outboxState.networth) networth = normalizeNetworth(outboxState.networth.doc); // unsaved edits from an older version get its additions too
   setNetworthData(networth, balances);
   renderSaveState();
   setCategories(cats);

@@ -6,7 +6,7 @@ The extension writes to a **separate private GitHub repo** (e.g. `finance-data`)
 accounts.json                     { accounts: [Account] }
 transactions/<accountId>/<YYYY>.json   { accountId, year, transactions: [Transaction] }  (newest first)
 balances.json                     { snapshots: [{accountId, date, balanceCents, holdings?: [{symbol, name, valueCents}], source}] }   → net worth (one per account per day; date = the user's local day, or the statement date)
-networth.json                     { version: 1, lines, excluded, manual, home, qty, prices, alloc (v2: categories → funds, archived, desc), contrib } (+ older distribution fields)   see extension/src/lib/networth.js
+networth.json                     { version: 1, lines, excluded, manual, home, qty, prices, alloc (v2: categories → funds, archived, desc), contrib, seeded } (+ older distribution fields)   see extension/src/lib/networth.js
 imports.json                      { imports: [{id, accountId, at, added, updated, removed, duplicates, extractorId, url, ...}] }
 categories.json                   v2: { version: 2, groups: [{id, name, color?: "#rrggbb", sectionBreak?, categories: [{id, name, archivedFrom?: "YYYY-MM", note?}]}], pages?: [{id, name, categories: [category ids], formulas?: [formula group ids]}] }  (array order = display order; sectionBreak leaves a bigger gap before that group in the summary; archivedFrom = first month the category is retired; v1 flat lists migrate on read)
 rules.json                        { rules: [...] }          deterministic merchant → category rules (learned)

@@ -6,16 +6,21 @@
 //     excluded: [accountId],                 accounts not counted anywhere
 //     manual:   { <lineId>: [{ date, cents }] },               kind "manual" (e.g. cash on hand)
 //     home:     [{ date, valueCents, debtCents }],             equity = value − debt
-//     qty:      { XAG: [{ date, qty }], BTC: [{ date, qty }] }  troy ounces of silver / bitcoin held
-//     prices:   { XAG: [{ date, usd }], BTC: [{ date, usd }] }  at most one per day (api.gold-api.com)
-//     alloc:    { groups, otherOff } | null                   the Distribution tab: categories → types → funds,
-//                                                             with targets (see "allocation" below)
+//     qty:      { <qtyKey>: [{ date, qty }] }                  quantity held (troy oz of silver / gold, bitcoin, …)
+//     prices:   { <qtyKey>: [{ date, usd }] }                  price per unit: for XAG / XAU / BTC the spot price
+//                                                             (api.gold-api.com, at most one per day); for other
+//                                                             qty lines the price you enter
+//     alloc:    { v: 2, groups, archived, desc } | null       the Distribution tab: categories → funds, with
+//                                                             targets (see "allocation" below)
+//     seeded:   [string]                                      one-time additions already made (normalizeNetworth)
 //     classes, targets, targetDollars, subTargets, subTargetDollars, includeHome:
 //                                                             older distribution settings, only read to build
 //                                                             the first `alloc` (defaultAlloc)
 //     contrib:  { <accountId>: <category id> } }              category for an account's contributions
 //   Line: { id, name, kind: "accounts", accounts: [accountId] } | { id, name, kind: "manual" }
-//       | { id: "home", name, kind: "home" } | { id, name, kind: "qty", asset: "XAG" | "BTC" }
+//       | { id: "home", name, kind: "home" } | { id, name, kind: "qty", asset?: "XAG" | "XAU" | "BTC" }
+//   A qty line is quantity × price. With an `asset` the price is that asset's live spot price; without one it's
+//   a price you enter (until it's linked to a source in code). Its data is under qtyKey(line) = asset || id.
 // Accounts that aren't on any line (and not excluded) get an automatic line: Wells Fargo checking and
 // credit cards share one ("checking net of cards"), every other account gets its own. Renaming or
 // moving one saves it as a real line.
@@ -23,7 +28,9 @@
 // balances.json snapshots: { accountId, date, balanceCents, holdings?: [{ symbol, name, valueCents }], source }.
 // The latest snapshot on or before a date is the account's value then ("last known value").
 export const NETWORTH_FILE = "networth.json";
-export const ASSETS = { XAG: { name: "Silver", unit: "oz" }, BTC: { name: "Bitcoin", unit: "BTC" } };
+export const ASSETS = { XAG: { name: "Silver", unit: "oz" }, XAU: { name: "Gold", unit: "oz" }, BTC: { name: "Bitcoin", unit: "BTC" } };
+/** Where a qty line's quantities and prices are kept: its asset (live price) or its own id (a price you enter). */
+export const qtyKey = (l) => l.asset || l.id;
 
 export const emptyNetworth = () => ({
   version: 1,
@@ -31,13 +38,15 @@ export const emptyNetworth = () => ({
     { id: "cash", name: "Cash", kind: "manual" },
     { id: "home", name: "Home equity", kind: "home" },
     { id: "silver", name: "Silver", kind: "qty", asset: "XAG" },
+    { id: "gold", name: "Gold", kind: "qty", asset: "XAU" },
     { id: "bitcoin", name: "Bitcoin", kind: "qty", asset: "BTC" },
   ],
+  seeded: ["gold"],
   excluded: [],
   manual: {},
   home: [],
-  qty: { XAG: [], BTC: [] },
-  prices: { XAG: [], BTC: [] },
+  qty: { XAG: [], XAU: [], BTC: [] },
+  prices: { XAG: [], XAU: [], BTC: [] },
   classes: {},
   targets: { cash: 10, us: 55, intl: 25, realestate: 5, commodities: 5 },
   targetDollars: {},
@@ -53,15 +62,44 @@ export function normalizeNetworth(doc) {
   if (!doc || doc.version !== 1) return base;
   const out = { ...base, ...doc };
   for (const k of ["manual", "classes", "targets", "targetDollars", "contrib"]) out[k] = { ...(doc[k] || base[k]) };
-  out.qty = { XAG: [], BTC: [], ...(doc.qty || {}) };
-  out.prices = { XAG: [], BTC: [], ...(doc.prices || {}) };
+  out.qty = { XAG: [], XAU: [], BTC: [], ...(doc.qty || {}) };
+  out.prices = { XAG: [], XAU: [], BTC: [], ...(doc.prices || {}) };
   out.lines = Array.isArray(doc.lines) ? doc.lines : base.lines;
   out.excluded = Array.isArray(doc.excluded) ? doc.excluded : [];
   out.subTargets = doc.subTargets && typeof doc.subTargets === "object" ? { ...doc.subTargets } : null;
   out.subTargetDollars = doc.subTargetDollars && typeof doc.subTargetDollars === "object" ? { ...doc.subTargetDollars } : null;
   out.home = Array.isArray(doc.home) ? doc.home : [];
   out.alloc = doc.alloc && Array.isArray(doc.alloc.groups) ? doc.alloc : null;
+  out.seeded = Array.isArray(doc.seeded) ? doc.seeded : [];
+  seedGold(out);
   return out;
+}
+
+/**
+ * One time only (the user asked for it on 2026-12-06): a Gold fund (quantity × the gold spot price) after
+ * Silver, in the Commodities category. Marked in `seeded`, so deleting it later doesn't bring it back.
+ */
+function seedGold(out) {
+  if (out.seeded.includes("gold")) return;
+  out.seeded = [...out.seeded, "gold"];
+  let line = out.lines.find((l) => l.kind === "qty" && l.asset === "XAU");
+  if (!line) {
+    let id = "gold";
+    for (let n = 2; out.lines.some((l) => l.id === id); n++) id = `gold-${n}`;
+    line = { id, name: "Gold", kind: "qty", asset: "XAU" };
+    const at = out.lines.findIndex((l) => l.kind === "qty" && l.asset === "XAG");
+    out.lines = [...out.lines];
+    out.lines.splice(at < 0 ? out.lines.length : at + 1, 0, line);
+  }
+  const key = `LINE:${line.id}`;
+  if (out.alloc?.v === 2 && !out.alloc.groups.some((g) => g.funds.some((f) => f.key === key))) {
+    out.alloc = structuredClone(out.alloc);
+    const g = out.alloc.groups.find((x) => x.id === "commodities") || out.alloc.groups.find((x) => /commodit/i.test(x.name));
+    if (g) {
+      out.alloc.archived = (out.alloc.archived || []).filter((x) => x.key !== key);
+      g.funds.push({ key, mode: "pct", pct: 0, usd: null });
+    }
+  }
 }
 
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
@@ -73,7 +111,7 @@ export function validateNetworth(doc) {
     if (typeof l.name !== "string" || !l.name.trim()) throw new Error("Every net worth line needs a name.");
     if (!["accounts", "manual", "home", "qty"].includes(l.kind)) throw new Error(`Line "${l.name}" has an unknown kind.`);
     if (l.kind === "accounts" && !Array.isArray(l.accounts)) throw new Error(`Line "${l.name}" has no account list.`);
-    if (l.kind === "qty" && !ASSETS[l.asset]) throw new Error(`Line "${l.name}" has an unknown asset.`);
+    if (l.kind === "qty" && l.asset != null && !ASSETS[l.asset]) throw new Error(`Line "${l.name}" has an unknown asset.`);
     ids.add(l.id);
   }
   const dated = (list, what) => {
@@ -178,8 +216,8 @@ export function lineValue(line, date, nw, snaps) {
     return { cents: e ? e.valueCents - e.debtCents : null, at: e?.date || null };
   }
   if (line.kind === "qty") {
-    const q = asOf(nw.qty[line.asset], date);
-    const p = priceOn(nw, line.asset, date);
+    const q = asOf(nw.qty[qtyKey(line)], date);
+    const p = priceOn(nw, qtyKey(line), date);
     if (!q || p == null) return { cents: q && q.qty === 0 ? 0 : null, at: q?.date || null };
     return { cents: Math.round(q.qty * p * 100), at: q.date };
   }
@@ -193,7 +231,7 @@ export function eventDates(lines, nw, snaps, today) {
     if (l.kind === "accounts") for (const id of l.accounts) for (const s of snaps.get(id) || []) d.add(s.date);
     if (l.kind === "manual") for (const e of nw.manual[l.id] || []) d.add(e.date);
     if (l.kind === "home") for (const e of nw.home) d.add(e.date);
-    if (l.kind === "qty") { for (const e of nw.qty[l.asset] || []) d.add(e.date); for (const e of nw.prices[l.asset] || []) d.add(e.date); }
+    if (l.kind === "qty") { for (const e of nw.qty[qtyKey(l)] || []) d.add(e.date); for (const e of nw.prices[qtyKey(l)] || []) d.add(e.date); }
   }
   return [...d].filter((x) => x <= today).sort();
 }
@@ -334,7 +372,7 @@ export function positions(lines, nw, snaps, today) {
     } else {
       const v = lineValue(l, today, nw, snaps).cents;
       if (v == null) continue;
-      const sub = l.kind === "home" ? "home" : l.kind === "qty" ? (l.asset === "BTC" ? "crypto" : "metals") : nw.classes[`LINE:${l.id}`] || "cash";
+      const sub = l.kind === "home" ? "home" : l.kind === "qty" && l.asset ? (l.asset === "BTC" ? "crypto" : "metals") : nw.classes[`LINE:${l.id}`] || "cash";
       out.push({ lineId: l.id, key: `LINE:${l.id}`, name: l.name, symbol: null, sub, cents: v, src: l.kind });
     }
   }
@@ -343,15 +381,16 @@ export function positions(lines, nw, snaps, today) {
 
 // ---------- allocation (the Distribution tab) ----------
 // nw.alloc (v2): categories hold funds directly.
-//   { v: 2, groups: [Category], otherOff?: true, archived: [{ key, group }], desc: { <fund key>: text } }
+//   { v: 2, groups: [Category], archived: [{ key, group }], desc: { <fund key>: text } }
 //   Category: { id, name, mode: "pct" | "usd", pct, usd, funds: [Fund] }
 //   Fund:     { key, mode, pct, usd, off?: true }     off = left out of every total
 // A target is a percent or a fixed dollar amount (usd, in cents), whichever the user typed last (`mode`); the
 // other is shown as worked out from it. A category's percent is of the total; a fund's percent is of its
 // category's target. Each list's percents (fixed amounts counted as the percent they come to) should add up
-// to 100; the page flags a list that doesn't (listPcts) and nothing rescales it. Funds that aren't in
-// a category (and aren't archived) are in "Other", which has no target of its own (otherOff leaves it out).
-// Archived funds are in no category and count nowhere; `group` is where they were (for unarchiving).
+// to 100; the page flags a list that doesn't (listPcts) and nothing rescales it.
+// Archived funds are in no category and count nowhere; `group` is where they were (for unarchiving). A held
+// fund that's in no category (e.g. one the extension just found) counts as archived too (there's no "Other";
+// the user dropped it). `otherOff` in older docs is ignored.
 // desc: the user's own description of a fund (else the extracted name, else FUND_NAMES).
 // Before v2, categories held "types", each a list of fund keys (upgradeAlloc converts); before any edit
 // alloc is null and defaultAlloc builds a v1 one from the built-in classes.
@@ -437,29 +476,31 @@ export function fundValues(pos) {
 
 /**
  * Today's allocation against the targets (alloc v2). pos: positions(). Returns
- * { total, groups: [{ g, value, target, on, funds: [{ f, value, target, on }] }],
- *   other: { funds: [key], value, on, target: 0 }, archived: [{ key, group, value }] }.
+ * { total, groups: [{ g, value, target, on, funds: [{ f, value, target, on }] }], archived: [{ key, group, value, implicit }] }.
  * Funds that are off don't count anywhere (their `value` is still reported, for display). A category's `on`:
- * one of its funds counts (its target is there either way). Other: held funds in no category and not archived, largest first.
+ * one of its funds counts (its target is there either way). archived: the archived funds, then held funds in no
+ * category (implicit: true), largest first; none of them count.
  */
 export function allocModel(alloc, pos) {
   const cents = fundValues(pos);
-  const archived = new Set((alloc.archived || []).map((x) => x.key));
+  const arch = new Map((alloc.archived || []).map((x) => [x.key, x]));
   const placed = new Set(alloc.groups.flatMap((g) => g.funds.map((f) => f.key)));
   const groups = alloc.groups.map((g) => {
-    const funds = g.funds.filter((f) => !archived.has(f.key)).map((f) => ({ f, value: cents.get(f.key) || 0, on: !f.off }));
+    const funds = g.funds.filter((f) => !arch.has(f.key)).map((f) => ({ f, value: cents.get(f.key) || 0, on: !f.off }));
     return { g, funds, value: funds.reduce((a, x) => a + (x.on ? x.value : 0), 0), on: funds.some((x) => x.on) };
   });
-  const otherFunds = [...cents.keys()].filter((k) => !placed.has(k) && !archived.has(k)).sort((a, b) => cents.get(b) - cents.get(a));
-  const other = { funds: otherFunds, value: otherFunds.reduce((a, k) => a + cents.get(k), 0), on: !alloc.otherOff, target: 0 };
-  const total = groups.reduce((a, x) => a + x.value, 0) + (other.on ? other.value : 0);
+  const total = groups.reduce((a, x) => a + x.value, 0);
   const gt = levelTargets(groups.map((x) => x.g), total); // a category's target stands even before it holds anything
   groups.forEach((x, i) => {
     x.target = gt[i];
     const ft = levelTargets(x.funds.map((y) => y.f), x.target, x.funds.map((y) => y.on));
     x.funds.forEach((y, j) => { y.target = ft[j]; });
   });
-  return { total, groups, other, archived: (alloc.archived || []).map((x) => ({ ...x, value: cents.get(x.key) || 0 })) };
+  const archived = [
+    ...(alloc.archived || []).map((x) => ({ ...x, value: cents.get(x.key) || 0, implicit: false })),
+    ...[...cents.keys()].filter((k) => !placed.has(k) && !arch.has(k)).sort((a, b) => cents.get(b) - cents.get(a)).map((key) => ({ key, group: null, value: cents.get(key), implicit: true })),
+  ];
+  return { total, groups, archived };
 }
 
 /** Splits `total` cents across keys in proportion to weights, rounding so the parts add up exactly. */
@@ -543,7 +584,7 @@ export function upgradeAlloc(a, pos, lines = []) {
     }
     return { id: g.id, name: g.name, mode: g.mode, pct: g.pct, usd: g.usd ?? null, funds: fitStack(funds) };
   });
-  return { v: 2, groups, ...(a.otherOff ? { otherOff: true } : {}), archived: [], desc: {} };
+  return { v: 2, groups, archived: [], desc: {} };
 }
 
 export function validateAlloc(a) {

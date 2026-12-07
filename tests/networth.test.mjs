@@ -5,7 +5,7 @@ import { runExtractor } from "./helpers/run-extractor.mjs";
 import {
   emptyNetworth, normalizeNetworth, validateNetworth, snapshotsByAccount, effectiveLines, lineValue, series,
   putDated, positions, guessSubclass, defaultAlloc, upgradeAlloc, allocModel, validateAlloc, fitPcts, pushPct, insertPct, removePct,
-  levelTargets, listPcts, rebalance, fundHistory,
+  levelTargets, listPcts, rebalance, fundHistory, qtyKey,
 } from "../extension/src/lib/networth.js";
 
 const fixture = (name) => fs.readFileSync(new URL(`./fixtures/${name}`, import.meta.url), "utf8");
@@ -86,7 +86,7 @@ test("lines: WF checking + cards share an automatic line; other accounts get the
   const nw = emptyNetworth();
   const snaps = snapshotsByAccount(balances);
   const L = effectiveLines(nw, accounts, snaps);
-  assert.deepEqual(L.map((l) => l.id), ["cash", "auto-wf-checking", "auto-ira", "home", "silver", "bitcoin"], "accounts without balances aren't lines");
+  assert.deepEqual(L.map((l) => l.id), ["cash", "auto-wf-checking", "auto-ira", "home", "silver", "gold", "bitcoin"], "accounts without balances aren't lines");
   const wf = L[1];
   assert.equal(lineValue(wf, "2026-10-03", nw, snaps).cents, 500000, "card not seen yet");
   assert.equal(lineValue(wf, "2026-10-20", nw, snaps).cents, 400000, "checking − card debt");
@@ -109,7 +109,29 @@ test("manual, home (value − debt) and quantity × price lines", () => {
   assert.equal(v("bitcoin", "2026-11-15"), null);
   validateNetworth(nw);
   assert.throws(() => validateNetworth({ ...nw, home: [{ date: "11/1/2026" }] }), /dates/);
-  assert.deepEqual(normalizeNetworth(null).lines.map((l) => l.id), ["cash", "home", "silver", "bitcoin"]);
+  assert.deepEqual(normalizeNetworth(null).lines.map((l) => l.id), ["cash", "home", "silver", "gold", "bitcoin"]);
+
+  // a quantity with a price you enter (no linked asset): kept under the line's own id
+  const own = { ...nw, lines: [...nw.lines, { id: "manual-1", name: "Coins", kind: "qty" }], qty: { ...nw.qty, "manual-1": [{ date: "2026-10-01", qty: 3 }] }, prices: { ...nw.prices, "manual-1": [{ date: "2026-10-01", usd: 25.5 }] } };
+  validateNetworth(own);
+  assert.equal(qtyKey(own.lines.at(-1)), "manual-1");
+  assert.equal(lineValue(own.lines.at(-1), "2026-11-01", own, new Map()).cents, 7650);
+  assert.throws(() => validateNetworth({ ...own, lines: [...own.lines, { id: "x", name: "X", kind: "qty", asset: "ZZZ" }] }), /unknown asset/);
+});
+
+test("gold: added once after Silver, in Commodities; not again once it's been added", () => {
+  const doc = { version: 1, lines: [{ id: "cash", name: "Cash", kind: "manual" }, { id: "silver", name: "Silver", kind: "qty", asset: "XAG" }, { id: "bitcoin", name: "Bitcoin", kind: "qty", asset: "BTC" }],
+    alloc: { v: 2, archived: [], desc: {}, groups: [{ id: "cash", name: "Cash", mode: "pct", pct: 90, usd: null, funds: [] }, { id: "commodities", name: "Commodities", mode: "pct", pct: 10, usd: null, funds: [{ key: "LINE:silver", mode: "pct", pct: 100, usd: null }] }] } };
+  const n = normalizeNetworth(doc);
+  assert.deepEqual(n.lines.map((l) => [l.id, l.asset]), [["cash", undefined], ["silver", "XAG"], ["gold", "XAU"], ["bitcoin", "BTC"]]);
+  assert.deepEqual(n.alloc.groups[1].funds.map((f) => [f.key, f.pct]), [["LINE:silver", 100], ["LINE:gold", 0]]);
+  assert.deepEqual(n.seeded, ["gold"]);
+  assert.equal(doc.alloc.groups[1].funds.length, 1, "the original doc isn't changed");
+  validateNetworth(n);
+  // deleted later: it stays deleted
+  const gone = normalizeNetworth({ ...n, lines: n.lines.filter((l) => l.id !== "gold"), alloc: { ...n.alloc, groups: [n.alloc.groups[0], { ...n.alloc.groups[1], funds: n.alloc.groups[1].funds.slice(0, 1) }] } });
+  assert.ok(!gone.lines.some((l) => l.id === "gold"));
+  assert.equal(gone.alloc.groups[1].funds.length, 1);
 });
 
 test("series: one point per change date; long daily histories thin out to weekly", () => {
@@ -160,14 +182,13 @@ test("distribution: positions (unknown funds unclassified, bank balances = cash,
   assert.equal(upgradeAlloc(a, pos, L), a, "v2 stays as it is");
 
   const m = allocModel(a, pos);
-  assert.deepEqual(m.other.funds, ["ZZZZ"], "unknown funds are in Other");
-  assert.equal(m.total, 500000 + 700000 + 50000 + 250000, "home left out; Other counts");
+  assert.deepEqual(m.archived, [{ key: "ZZZZ", group: null, value: 250000, implicit: true }], "a held fund in no category counts as archived (there's no Other)");
+  assert.equal(m.total, 500000 + 700000 + 50000, "home left out; ZZZZ not counted");
   assert.equal(m.groups.find((x) => x.g.id === "realestate").value, 0);
-  // archived: in no category, not in Other, counted nowhere
-  const m2 = allocModel({ ...a, archived: [{ key: "ZZZZ", group: null }] }, pos);
-  assert.deepEqual(m2.other.funds, []);
+  // archived on purpose: the same, but not "implicit"
+  const m2 = allocModel({ ...a, archived: [{ key: "ZZZZ", group: "us" }] }, pos);
   assert.equal(m2.total, 500000 + 700000 + 50000);
-  assert.deepEqual(m2.archived, [{ key: "ZZZZ", group: null, value: 250000 }]);
+  assert.deepEqual(m2.archived, [{ key: "ZZZZ", group: "us", value: 250000, implicit: false }]);
   // per-type targets kept from an earlier version
   const b = defaultAlloc({ ...nw, subTargets: { cash: 20, bonds: 0, us_total: 30, us_sp500: 30, intl_total: 20 }, subTargetDollars: { bonds: 500000 } }, pos);
   assert.deepEqual(b.groups.map((g) => g.pct), [20, 60, 20, 0, 0]);
@@ -200,9 +221,9 @@ test("targets: a category's percent of the total, a fund's of its category, or a
     { id: "r", name: "Real estate", mode: "pct", pct: 25, usd: null, funds: [{ key: "HOME", mode: "pct", pct: 50, usd: null, off: true }, { key: "REIT", mode: "pct", pct: 100, usd: null }] },
   ] };
   validateAlloc(a);
-  const pos = [{ key: "BANK", cents: 300000 }, { key: "VTI", cents: 600000 }, { key: "VXUS", cents: 100000 }, { key: "HOME", cents: 9999900 }, { key: "ODD", cents: 100000 }, { key: "OLD", cents: 5000 }];
+  const pos = [{ key: "BANK", cents: 400000 }, { key: "VTI", cents: 600000 }, { key: "VXUS", cents: 100000 }, { key: "HOME", cents: 9999900 }, { key: "ODD", cents: 100000 }, { key: "OLD", cents: 5000 }];
   const m = allocModel(a, pos);
-  assert.equal(m.total, 1100000, "home is off, OLD is archived; Other (ODD) counts");
+  assert.equal(m.total, 1100000, "home is off, OLD is archived, ODD is in no category: none count");
   const [c, s, r] = m.groups;
   assert.equal(c.target, 100000, "fixed amount");
   assert.equal(s.target, 825000, "75% of the whole $11,000");
@@ -213,7 +234,7 @@ test("targets: a category's percent of the total, a fund's of its category, or a
   assert.equal(Math.round(cats.pcts[0] * 100) / 100, 9.09, "a fixed amount counts as the percent it comes to");
   assert.equal(Math.round(cats.sum * 100) / 100, 109.09, "so the categories add up to more than 100");
   assert.deepEqual(listPcts(a.groups[2].funds, r.target, [false, true]), { pcts: [null, 100], sum: 100 }, "off funds don't count");
-  assert.deepEqual(m.other, { funds: ["ODD"], value: 100000, on: true, target: 0 });
+  assert.deepEqual(m.archived.map((x) => [x.key, x.value, x.implicit]), [["OLD", 5000, false], ["ODD", 100000, true]]);
   assert.deepEqual(levelTargets([{ mode: "usd", usd: 900 }, { mode: "pct", pct: 50 }], 600), [900, 300], "nothing is rescaled");
 
   const values = { cash: 300000, us: 600000, intl: 100000, reit: 0, __other: 100000 };
