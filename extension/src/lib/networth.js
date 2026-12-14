@@ -21,10 +21,10 @@
 //       | { id: "home", name, kind: "home" } | { id, name, kind: "qty", asset?: "XAG" | "XAU" | "BTC" }
 //   A qty line is quantity × price. With an `asset` the price is that asset's live spot price; without one it's
 //   a price you enter (until it's linked to a source in code). Its data is under qtyKey(line) = asset || id.
-// Accounts that aren't on any line (and not excluded) get an automatic line, except Wells Fargo credit
-// cards and rewards, which join the line with the WF checking account ("checking net of cards"; the first
-// checking account starts it, a second one gets its own line). Every other account gets its own. Renaming or
-// moving one saves it as a real line.
+// Accounts that aren't on any line (and not excluded) get an automatic line, except Wells Fargo bank
+// accounts: checking, savings, credit cards and rewards all share one (WF_LINE_NAME, the cards counting
+// as owed; the user asked for one Wells Fargo line). Every other account gets its own. Renaming or moving
+// one saves it as a real line.
 //
 // balances.json snapshots: { accountId, date, balanceCents, holdings?: [{ symbol, name, valueCents }], source }.
 // The latest snapshot on or before a date is the account's value then ("last known value").
@@ -58,6 +58,9 @@ export const emptyNetworth = () => ({
   contrib: {},
 });
 
+export const WF_LINE_NAME = "Wells Fargo checking & savings";
+const OLD_WF_LINE_NAME = "Wells Fargo checking (net of cards)"; // its default name before 2026-12-14
+
 export function normalizeNetworth(doc) {
   const base = emptyNetworth();
   if (!doc || doc.version !== 1) return base;
@@ -72,6 +75,10 @@ export function normalizeNetworth(doc) {
   out.home = Array.isArray(doc.home) ? doc.home : [];
   out.alloc = doc.alloc && Array.isArray(doc.alloc.groups) ? doc.alloc : null;
   out.seeded = Array.isArray(doc.seeded) ? doc.seeded : [];
+  // the Wells Fargo line's old default name becomes the new one (a name the user typed is kept)
+  if (out.lines.some((l) => l.id === "auto-wf-checking" && l.name === OLD_WF_LINE_NAME)) {
+    out.lines = out.lines.map((l) => (l.id === "auto-wf-checking" && l.name === OLD_WF_LINE_NAME ? { ...l, name: WF_LINE_NAME } : l));
+  }
   seedGold(out);
   return out;
 }
@@ -156,6 +163,7 @@ export function snapshotsByAccount(balances) {
 }
 
 const isWf = (a, ...types) => a.institution === "wellsfargo" && types.includes(a.type);
+const WF_SHARED = ["checking", "savings", "credit_card", "rewards"]; // Wells Fargo accounts that share one line
 const INSTITUTIONS = { wellsfargo: "Wells Fargo", ally: "Ally", fidelity: "Fidelity", guideline: "Guideline", ascensus: "Ascensus", bofahsa: "BofA" };
 export const institutionName = (id) => INSTITUTIONS[id] || id;
 /** "Fidelity ROTH IRA"; no doubling when the account's name already starts with its institution ("Ascensus 401(k)"). */
@@ -173,16 +181,14 @@ export function effectiveLines(nw, accounts, snaps) {
   const lines = nw.lines.map((l) => ({ ...l, ...(l.accounts ? { accounts: [...l.accounts] } : {}) }));
   const placed = new Set([...lines.flatMap((l) => l.accounts || []), ...nw.excluded]);
   const byId = new Map(accounts.map((a) => [a.id, a]));
-  // the Wells Fargo checking line: the first line holding a WF checking account (else cards), or a new automatic one
+  // the Wells Fargo line: the first line holding a WF checking or savings account (else a card), or a new automatic one
   const holds = (...types) => lines.find((l) => l.kind === "accounts" && l.accounts.some((id) => byId.has(id) && isWf(byId.get(id), ...types)));
-  let wfLine = holds("checking") || holds("credit_card", "rewards") || lines.find((l) => l.id === "auto-wf-checking") || null;
+  let wfLine = holds("checking", "savings") || holds(...WF_SHARED) || lines.find((l) => l.id === "auto-wf-checking") || null;
   const autos = [];
   for (const a of accounts) {
     if (placed.has(a.id) || !snaps.has(a.id)) continue;
-    // cards and rewards count with the checking account; the first checking account starts that line, others get their own
-    const shared = isWf(a, "credit_card", "rewards") || (isWf(a, "checking") && !(wfLine && wfLine.accounts.some((id) => byId.get(id)?.type === "checking")));
-    if (shared) {
-      if (!wfLine) autos.push((wfLine = { id: "auto-wf-checking", name: "Wells Fargo checking (net of cards)", kind: "accounts", accounts: [], auto: true }));
+    if (isWf(a, ...WF_SHARED)) {
+      if (!wfLine) autos.push((wfLine = { id: "auto-wf-checking", name: WF_LINE_NAME, kind: "accounts", accounts: [], auto: true }));
       wfLine.accounts.push(a.id);
     } else {
       autos.push({ id: `auto-${a.id}`, name: accountLabel(a), kind: "accounts", accounts: [a.id], auto: true });

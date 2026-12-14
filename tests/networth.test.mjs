@@ -94,7 +94,7 @@ test("lines: WF checking + cards share an automatic line; other accounts get the
   assert.equal(lineValue(wf, "2026-09-01", nw, snaps).cents, null, "nothing known yet");
 });
 
-test("new Wells Fargo accounts: cards + rewards join the checking line, a second checking and savings get their own; rewards count as that checking's cash", () => {
+test("new Wells Fargo accounts (checking, savings, cards, rewards) all join the WF line; rewards count as its checking's cash", () => {
   const A = (id, type, last4) => ({ id, institution: "wellsfargo", type, name: id, last4 });
   const accounts = [A("chk", "checking", "1001"), A("card", "credit_card", "2001"), A("chk2", "checking", "1002"), A("sav", "savings", "1003"), A("card2", "credit_card", "2002"), A("rw", "rewards", "3001")];
   const snaps = snapshotsByAccount({ snapshots: accounts.map((a, i) => ({ accountId: a.id, date: "2026-12-01", balanceCents: a.type === "credit_card" ? -100 : 1000 * (i + 1) })) });
@@ -102,12 +102,16 @@ test("new Wells Fargo accounts: cards + rewards join the checking line, a second
   const nw = { ...emptyNetworth(), lines: [{ id: "cash", name: "Cash", kind: "manual" }, { id: "auto-wf-checking", name: "WF", kind: "accounts", accounts: ["chk", "card"] }, { id: "home", name: "Home equity", kind: "home" }] };
   const L = effectiveLines(nw, accounts, snaps);
   assert.deepEqual(L.map((l) => [l.id, l.accounts || null]), [
-    ["cash", null], ["auto-wf-checking", ["chk", "card", "card2", "rw"]], ["auto-chk2", ["chk2"]], ["auto-sav", ["sav"]], ["home", null],
+    ["cash", null], ["auto-wf-checking", ["chk", "card", "chk2", "sav", "card2", "rw"]], ["home", null],
   ], "no second line with the same id");
   assert.equal(new Set(L.map((l) => l.id)).size, L.length);
-  // nothing saved yet: the first checking starts the shared line
+  // nothing saved yet: one automatic line, named for checking & savings
   const fresh = effectiveLines(emptyNetworth(), accounts, snaps);
-  assert.deepEqual(fresh.find((l) => l.id === "auto-wf-checking").accounts, ["chk", "card", "card2", "rw"]);
+  assert.deepEqual(fresh.filter((l) => l.kind === "accounts").map((l) => [l.name, l.accounts]), [["Wells Fargo checking & savings", ["chk", "card", "chk2", "sav", "card2", "rw"]]]);
+  // the line's old default name becomes the new one; a name you typed stays
+  const old = (name) => normalizeNetworth({ ...emptyNetworth(), lines: [{ id: "auto-wf-checking", name, kind: "accounts", accounts: ["chk"] }] }).lines[0].name;
+  assert.equal(old("Wells Fargo checking (net of cards)"), "Wells Fargo checking & savings");
+  assert.equal(old("Our bank"), "Our bank");
 
   const byId = new Map(accounts.map((a) => [a.id, a]));
   assert.equal(balanceKey("rw", L, byId), "ACCOUNT:chk");
