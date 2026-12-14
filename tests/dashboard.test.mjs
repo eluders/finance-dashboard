@@ -1174,6 +1174,31 @@ test("Net worth: lines from saved balances, manual cash + silver × live price, 
   nameIn.value = "My Roth"; fire(nameIn, "change");
   await settle();
   assert.ok(outboxNow().networth.doc.lines.some((l) => l.name === "My Roth" && l.accounts?.length === 1 && !l.auto));
+
+  // a link to an account's page: 🔗 → type it (no https:// needed) → the name opens it; a bad one isn't saved; empty removes it
+  const rothRow = () => $$("#networthBody tr.nw-acct").find((r) => /ROTH IRA …3333/.test(r.textContent));
+  const setLink = async (text, key = "Enter") => {
+    rothRow().querySelector(".nw-link-btn").click();
+    const inp = rothRow().querySelector("input.nw-link-input");
+    assert.ok(inp, "the link box opens in place");
+    inp.value = text;
+    inp.dispatchEvent(new window.KeyboardEvent("keydown", { key, bubbles: true }));
+    await settle();
+  };
+  assert.equal(rothRow().querySelector("a.nw-acct-link"), null);
+  await setLink("digital.fidelity.com/ftgw/digital/portfolio/positions");
+  const link = rothRow().querySelector("a.nw-acct-link");
+  assert.equal(link.getAttribute("href"), "https://digital.fidelity.com/ftgw/digital/portfolio/positions");
+  assert.equal(link.target, "_blank");
+  assert.equal(outboxNow().networth.doc.links["fidelity-ira-roth-3333"], "https://digital.fidelity.com/ftgw/digital/portfolio/positions");
+  await setLink("javascript:alert(1)");
+  assert.match($("#status").textContent, /isn't a web address/);
+  assert.equal(outboxNow().networth.doc.links["fidelity-ira-roth-3333"], "https://digital.fidelity.com/ftgw/digital/portfolio/positions", "kept");
+  await setLink("other.example.com", "Escape");
+  assert.equal(rothRow().querySelector("a.nw-acct-link").getAttribute("href"), "https://digital.fidelity.com/ftgw/digital/portfolio/positions", "Esc cancels");
+  await setLink("");
+  assert.equal(rothRow().querySelector("a.nw-acct-link"), null);
+  assert.deepEqual(outboxNow().networth.doc.links, {});
 });
 
 test("Distribution: categories → funds, Target % / Target $ edited in place, sums more than 1% off 100 flagged, Sell / buy, fund settings, archive (no Other), custom funds with quantity × a price you enter, gold, fund history", async () => {

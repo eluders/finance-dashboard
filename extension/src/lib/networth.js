@@ -16,7 +16,8 @@
 //     classes, targets, targetDollars, subTargets, subTargetDollars, includeHome:
 //                                                             older distribution settings, only read to build
 //                                                             the first `alloc` (defaultAlloc)
-//     contrib:  { <accountId>: <category id> } }              category for an account's contributions
+//     contrib:  { <accountId>: <category id> }               category for an account's contributions
+//     links:    { <accountId>: "https://…" } }               the account's web page, opened from the Net worth tab
 //   Line: { id, name, kind: "accounts", accounts: [accountId] } | { id, name, kind: "manual" }
 //       | { id: "home", name, kind: "home" } | { id, name, kind: "qty", asset?: "XAG" | "XAU" | "BTC" }
 //   A qty line is quantity × price. With an `asset` the price is that asset's live spot price; without one it's
@@ -56,7 +57,19 @@ export const emptyNetworth = () => ({
   includeHome: false,
   alloc: null,
   contrib: {},
+  links: {},
 });
+
+/** A link the user typed → an https/http URL ("wellsfargo.com" → "https://wellsfargo.com"), or null if it isn't one. */
+export function cleanLink(text) {
+  let t = String(text || "").trim();
+  if (!t) return null;
+  if (!/^[a-z][a-z0-9+.-]*:/i.test(t)) t = `https://${t}`;
+  try {
+    const u = new URL(t);
+    return /^https?:$/.test(u.protocol) && u.hostname.includes(".") ? u.href : null;
+  } catch (_) { return null; }
+}
 
 export const WF_LINE_NAME = "Wells Fargo checking & savings";
 const OLD_WF_LINE_NAME = "Wells Fargo checking (net of cards)"; // its default name before 2026-12-14
@@ -65,7 +78,7 @@ export function normalizeNetworth(doc) {
   const base = emptyNetworth();
   if (!doc || doc.version !== 1) return base;
   const out = { ...base, ...doc };
-  for (const k of ["manual", "classes", "targets", "targetDollars", "contrib"]) out[k] = { ...(doc[k] || base[k]) };
+  for (const k of ["manual", "classes", "targets", "targetDollars", "contrib", "links"]) out[k] = { ...(doc[k] || base[k]) };
   out.qty = { XAG: [], XAU: [], BTC: [], ...(doc.qty || {}) };
   out.prices = { XAG: [], XAU: [], BTC: [], ...(doc.prices || {}) };
   out.lines = Array.isArray(doc.lines) ? doc.lines : base.lines;
@@ -129,6 +142,7 @@ export function validateNetworth(doc) {
   dated(doc.home || [], "home values");
   for (const [k, v] of Object.entries(doc.qty || {})) dated(v, `${k} quantities`);
   for (const [k, v] of Object.entries(doc.prices || {})) dated(v, `${k} prices`);
+  for (const [k, v] of Object.entries(doc.links || {})) if (cleanLink(v) !== v) throw new Error(`The link for ${k} isn't a web address.`);
   if (doc.alloc != null) validateAlloc(doc.alloc);
   return doc;
 }

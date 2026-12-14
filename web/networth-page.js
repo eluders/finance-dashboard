@@ -11,7 +11,7 @@ import { el, fmtMoney, fmtDate } from "../extension/src/lib/ui.js";
 import { parseMoneyInput } from "../extension/src/lib/splits.js";
 import {
   emptyNetworth, snapshotsByAccount, effectiveLines, lineValue, series, putDated, asOf, priceOn, ASSETS, qtyKey,
-  positions, balanceKey, accountLabel, defaultAlloc, upgradeAlloc, allocModel, rebalance, listPcts, fundHistory, FUND_NAMES,
+  positions, balanceKey, cleanLink, accountLabel, defaultAlloc, upgradeAlloc, allocModel, rebalance, listPcts, fundHistory, FUND_NAMES,
 } from "../extension/src/lib/networth.js";
 import { stackedAreaChart } from "./lib/stack-chart.js";
 
@@ -195,6 +195,41 @@ function linesTable(L, vals, rerender) {
     return inp;
   };
 
+  /** An account's name cell: the name links to the account's page when you've added one; 🔗 adds / changes it. */
+  const acctCell = (id, extra = null) => {
+    const a = accts.get(id);
+    const label = `${a ? accountLabel(a) : id}${a?.last4 ? ` …${a.last4}` : ""}`;
+    const url = nw.links?.[id] || null;
+    const nameEl = url
+      ? el("a", { class: "nw-acct-name nw-acct-link", href: url, target: "_blank", rel: "noopener noreferrer", title: `Open ${url}` }, label)
+      : el("span", { class: "nw-acct-name" }, label);
+    const btn = el("button", { class: `icon nw-link-btn${url ? "" : " empty"}`, title: url ? "Change or remove this account's link" : "Add a link to this account's page", "aria-label": `Link for ${label}` }, "🔗");
+    btn.onclick = () => {
+      const inp = el("input", { class: "nw-input nw-link-input", value: url || "", placeholder: "https://… (empty removes it)", "aria-label": `Link for ${label}` });
+      let done = false;
+      const finish = (save) => {
+        if (done) return;
+        done = true;
+        const raw = inp.value.trim();
+        const link = raw ? cleanLink(raw) : null;
+        if (save && raw && !link) ctx.setStatus(`"${raw}" isn't a web address.`, "bad");
+        else if (save && link !== url) {
+          const next = structuredClone(nw);
+          next.links = { ...(next.links || {}) };
+          if (link) next.links[id] = link; else delete next.links[id];
+          commit(next);
+        }
+        rerender();
+      };
+      inp.onkeydown = (e) => { if (e.key === "Enter") finish(true); else if (e.key === "Escape") { e.stopPropagation(); finish(false); } };
+      inp.onblur = () => finish(true);
+      btn.replaceWith(inp);
+      inp.focus();
+      inp.select();
+    };
+    return el("td", {}, nameEl, extra, btn);
+  };
+
   const rows = [];
   L.forEach((l, i) => {
     const v = vals[i];
@@ -227,8 +262,7 @@ function linesTable(L, vals, rerender) {
         const sn = asOf(snaps.get(id), d);
         const hasTx = ctx.txns.some((t) => t.accountId === id);
         rows.push(el("tr", { class: "nw-acct" },
-          el("td", {}, el("span", { class: "nw-acct-name" }, `${a ? accountLabel(a) : id}${a?.last4 ? ` …${a.last4}` : ""}`),
-            a?.type === "credit_card" ? el("span", { class: "muted" }, " (owed)") : null),
+          acctCell(id, a?.type === "credit_card" ? el("span", { class: "muted" }, " (owed)") : null),
           el("td", { class: "num" }, sn ? dollars(sn.balanceCents) : "—"),
           el("td", { class: "muted", title: "When this balance was fetched" }, sn ? fmtDate(sn.date) : "never"),
           el("td", { class: "nw-ctl" }, lineSelect(id, l.id), a && (CONTRIBUTES.test(a.type) || (hasTx && !/^(checking|savings|credit_card)$/.test(a.type))) ? catSelect(id) : null)));
@@ -273,7 +307,7 @@ function linesTable(L, vals, rerender) {
     for (const id of excluded) {
       const a = accts.get(id);
       const sn = asOf(snaps.get(id), d);
-      rows.push(el("tr", { class: "nw-acct" }, el("td", {}, `${accountLabel(a)}${a.last4 ? ` …${a.last4}` : ""}`),
+      rows.push(el("tr", { class: "nw-acct" }, acctCell(id),
         el("td", { class: "num muted" }, sn ? dollars(sn.balanceCents) : "—"), el("td", { class: "muted" }, sn ? fmtDate(sn.date) : ""), el("td", { class: "nw-ctl" }, lineSelect(id, null))));
     }
   }

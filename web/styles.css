@@ -358,6 +358,12 @@ tr.formula-row .formula-name::before { content: "="; color: var(--muted); font-w
 .nw-line-name:hover { border-color: #d3d6de; background: #fff; }
 .nw-auto { font-size: 11px; font-weight: 400; }
 .nw-ctl { white-space: nowrap; text-align: right; }
+.nw-acct-link { color: #1f5fbf; text-decoration: none; }
+.nw-acct-link:hover { text-decoration: underline; }
+.nw-link-btn { font-size: 12px; margin-left: 6px; padding: 0 4px; opacity: .55; filter: grayscale(1); }
+.nw-link-btn.empty { opacity: .25; }
+tr.nw-acct:hover .nw-link-btn, .nw-link-btn:focus-visible { opacity: 1; }
+input.nw-link-input { width: 260px; margin-left: 6px; text-align: left; }
 .nw-ctl select { max-width: 260px; margin-left: 6px; }
 .nw-input { width: 120px; text-align: right; }
 .nw-input.pct { width: 52px; }
