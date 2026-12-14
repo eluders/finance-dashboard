@@ -21,8 +21,9 @@
 //       | { id: "home", name, kind: "home" } | { id, name, kind: "qty", asset?: "XAG" | "XAU" | "BTC" }
 //   A qty line is quantity × price. With an `asset` the price is that asset's live spot price; without one it's
 //   a price you enter (until it's linked to a source in code). Its data is under qtyKey(line) = asset || id.
-// Accounts that aren't on any line (and not excluded) get an automatic line: Wells Fargo checking and
-// credit cards share one ("checking net of cards"), every other account gets its own. Renaming or
+// Accounts that aren't on any line (and not excluded) get an automatic line, except Wells Fargo credit
+// cards and rewards, which join the line with the WF checking account ("checking net of cards"; the first
+// checking account starts it, a second one gets its own line). Every other account gets its own. Renaming or
 // moving one saves it as a real line.
 //
 // balances.json snapshots: { accountId, date, balanceCents, holdings?: [{ symbol, name, valueCents }], source }.
@@ -154,7 +155,7 @@ export function snapshotsByAccount(balances) {
   return m;
 }
 
-const isWfChecking = (a) => a.institution === "wellsfargo" && (a.type === "checking" || a.type === "credit_card");
+const isWf = (a, ...types) => a.institution === "wellsfargo" && types.includes(a.type);
 const INSTITUTIONS = { wellsfargo: "Wells Fargo", ally: "Ally", fidelity: "Fidelity", guideline: "Guideline", ascensus: "Ascensus", bofahsa: "BofA" };
 export const institutionName = (id) => INSTITUTIONS[id] || id;
 /** "Fidelity ROTH IRA"; no doubling when the account's name already starts with its institution ("Ascensus 401(k)"). */
@@ -171,13 +172,18 @@ export function accountLabel(a) {
 export function effectiveLines(nw, accounts, snaps) {
   const lines = nw.lines.map((l) => ({ ...l, ...(l.accounts ? { accounts: [...l.accounts] } : {}) }));
   const placed = new Set([...lines.flatMap((l) => l.accounts || []), ...nw.excluded]);
+  const byId = new Map(accounts.map((a) => [a.id, a]));
+  // the Wells Fargo checking line: the first line holding a WF checking account (else cards), or a new automatic one
+  const holds = (...types) => lines.find((l) => l.kind === "accounts" && l.accounts.some((id) => byId.has(id) && isWf(byId.get(id), ...types)));
+  let wfLine = holds("checking") || holds("credit_card", "rewards") || lines.find((l) => l.id === "auto-wf-checking") || null;
   const autos = [];
   for (const a of accounts) {
     if (placed.has(a.id) || !snaps.has(a.id)) continue;
-    if (isWfChecking(a)) {
-      let l = autos.find((x) => x.id === "auto-wf-checking");
-      if (!l) autos.push((l = { id: "auto-wf-checking", name: "Wells Fargo checking (net of cards)", kind: "accounts", accounts: [], auto: true }));
-      l.accounts.push(a.id);
+    // cards and rewards count with the checking account; the first checking account starts that line, others get their own
+    const shared = isWf(a, "credit_card", "rewards") || (isWf(a, "checking") && !(wfLine && wfLine.accounts.some((id) => byId.get(id)?.type === "checking")));
+    if (shared) {
+      if (!wfLine) autos.push((wfLine = { id: "auto-wf-checking", name: "Wells Fargo checking (net of cards)", kind: "accounts", accounts: [], auto: true }));
+      wfLine.accounts.push(a.id);
     } else {
       autos.push({ id: `auto-${a.id}`, name: accountLabel(a), kind: "accounts", accounts: [a.id], auto: true });
     }
@@ -346,9 +352,23 @@ export function guessSubclass(h) {
  * holding, "CASH" for cash in an account that isn't in a fund, ACCOUNT:<id> for a bank account or card,
  * LINE:<line id> for cash on hand, home equity, silver, bitcoin and other lines you enter). src says how the
  * value is found: "holding" | "uninvested" | "balance" (from a saved snapshot, dated `date`) | "manual" | "qty" | "home".
- * Accounts without holdings (bank accounts, cards) count as cash. Home equity, silver, bitcoin and manual lines are one position each.
+ * Accounts without holdings (bank accounts, cards) count as cash; a rewards balance counts in its line's
+ * checking account (balanceKey; pass `accounts`, a Map id → account, for that). Home equity, silver, bitcoin and manual lines are one position each.
  */
-export function positions(lines, nw, snaps, today) {
+/**
+ * The fund an account's plain balance counts as: its own (ACCOUNT:<id>), except a rewards balance, which counts
+ * as cash in the checking account on its line when there is one. accounts: Map id → account.
+ */
+export function balanceKey(accountId, lines, accounts) {
+  if (accounts?.get(accountId)?.type === "rewards") {
+    const l = lines.find((x) => x.kind === "accounts" && x.accounts.includes(accountId));
+    const chk = l?.accounts.find((id) => accounts.get(id)?.type === "checking");
+    if (chk) return `ACCOUNT:${chk}`;
+  }
+  return `ACCOUNT:${accountId}`;
+}
+
+export function positions(lines, nw, snaps, today, accounts = null) {
   const out = [];
   for (const l of lines) {
     if (l.kind === "accounts") {
@@ -366,7 +386,8 @@ export function positions(lines, nw, snaps, today) {
           const rest = s.balanceCents - sum;
           if (Math.abs(rest) >= 100) out.push({ lineId: l.id, accountId: id, key: "CASH", name: "Uninvested cash", symbol: null, sub: nw.classes.CASH || "cash", cents: rest, src: "uninvested", date: s.date });
         } else {
-          out.push({ lineId: l.id, accountId: id, key: `ACCOUNT:${id}`, name: "Account balance", symbol: null, sub: nw.classes[`ACCOUNT:${id}`] || "cash", cents: s.balanceCents, src: "balance", date: s.date });
+          const key = balanceKey(id, lines, accounts);
+          out.push({ lineId: l.id, accountId: id, key, name: "Account balance", symbol: null, sub: nw.classes[key] || "cash", cents: s.balanceCents, src: "balance", date: s.date });
         }
       }
     } else {

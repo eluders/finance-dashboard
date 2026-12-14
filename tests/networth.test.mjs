@@ -5,7 +5,7 @@ import { runExtractor } from "./helpers/run-extractor.mjs";
 import {
   emptyNetworth, normalizeNetworth, validateNetworth, snapshotsByAccount, effectiveLines, lineValue, series,
   putDated, positions, guessSubclass, defaultAlloc, upgradeAlloc, allocModel, validateAlloc, fitPcts, pushPct, insertPct, removePct,
-  levelTargets, listPcts, rebalance, fundHistory, qtyKey,
+  levelTargets, listPcts, rebalance, fundHistory, qtyKey, balanceKey,
 } from "../extension/src/lib/networth.js";
 
 const fixture = (name) => fs.readFileSync(new URL(`./fixtures/${name}`, import.meta.url), "utf8");
@@ -92,6 +92,30 @@ test("lines: WF checking + cards share an automatic line; other accounts get the
   assert.equal(lineValue(wf, "2026-10-20", nw, snaps).cents, 400000, "checking − card debt");
   assert.deepEqual(lineValue(wf, "2026-12-25", nw, snaps), { cents: 500000, at: "2026-11-01" }, "newest checking, older card: each its latest");
   assert.equal(lineValue(wf, "2026-09-01", nw, snaps).cents, null, "nothing known yet");
+});
+
+test("new Wells Fargo accounts: cards + rewards join the checking line, a second checking and savings get their own; rewards count as that checking's cash", () => {
+  const A = (id, type, last4) => ({ id, institution: "wellsfargo", type, name: id, last4 });
+  const accounts = [A("chk", "checking", "1001"), A("card", "credit_card", "2001"), A("chk2", "checking", "1002"), A("sav", "savings", "1003"), A("card2", "credit_card", "2002"), A("rw", "rewards", "3001")];
+  const snaps = snapshotsByAccount({ snapshots: accounts.map((a, i) => ({ accountId: a.id, date: "2026-12-01", balanceCents: a.type === "credit_card" ? -100 : 1000 * (i + 1) })) });
+  // a saved line (as in real data) holding the first checking + one card
+  const nw = { ...emptyNetworth(), lines: [{ id: "cash", name: "Cash", kind: "manual" }, { id: "auto-wf-checking", name: "WF", kind: "accounts", accounts: ["chk", "card"] }, { id: "home", name: "Home equity", kind: "home" }] };
+  const L = effectiveLines(nw, accounts, snaps);
+  assert.deepEqual(L.map((l) => [l.id, l.accounts || null]), [
+    ["cash", null], ["auto-wf-checking", ["chk", "card", "card2", "rw"]], ["auto-chk2", ["chk2"]], ["auto-sav", ["sav"]], ["home", null],
+  ], "no second line with the same id");
+  assert.equal(new Set(L.map((l) => l.id)).size, L.length);
+  // nothing saved yet: the first checking starts the shared line
+  const fresh = effectiveLines(emptyNetworth(), accounts, snaps);
+  assert.deepEqual(fresh.find((l) => l.id === "auto-wf-checking").accounts, ["chk", "card", "card2", "rw"]);
+
+  const byId = new Map(accounts.map((a) => [a.id, a]));
+  assert.equal(balanceKey("rw", L, byId), "ACCOUNT:chk");
+  assert.equal(balanceKey("card2", L, byId), "ACCOUNT:card2");
+  assert.equal(balanceKey("rw", [{ id: "x", kind: "accounts", accounts: ["rw"] }], byId), "ACCOUNT:rw", "no checking on its line: its own fund");
+  const pos = positions(L, nw, snaps, "2026-12-05", byId).filter((p) => p.key === "ACCOUNT:chk");
+  assert.deepEqual(pos.map((p) => [p.accountId, p.cents]), [["chk", 1000], ["rw", 6000]]);
+  assert.equal(positions(L, nw, snaps, "2026-12-05").filter((p) => p.key === "ACCOUNT:rw").length, 1, "without accounts: each its own");
 });
 
 test("manual, home (value − debt) and quantity × price lines", () => {

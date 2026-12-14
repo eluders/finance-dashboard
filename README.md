@@ -29,7 +29,7 @@ After you edit the extension's code, reload it in `chrome://extensions`. To try 
 - **Extract** (extension): runs the extractor that matches the site, detects the account and compares with what's saved. Then click **Save**.
 - **Capture** (extension): downloads a stripped copy of the page's structure, with no scripts, amounts scrambled and account numbers masked. New site extractors are written from these captures. Put them in `samples/<institution>/`, which is gitignored.
 - **Dashboard** (web): edit categories, notes and splits.
-- **Save balances** (extension, on Ally, Fidelity, Guideline, Ascensus or the BofA HSA): saves each account's balance and fund holdings for the Net worth and Distribution tabs. Guideline Transactions, the Ascensus statement and HSA Activity also offer their contributions for saving.
+- **Save balances** (extension, on Ally, Fidelity, Guideline, Ascensus, the BofA HSA or the Wells Fargo Account Summary home page): saves each account's balance and fund holdings for the Net worth and Distribution tabs. Guideline Transactions, the Ascensus statement and HSA Activity also offer their contributions for saving.
 - **Net worth** (web): your total, a stacked chart over time (each account's latest saved value, whenever it was fetched), and every account with when it was fetched. Type in cash, home value and mortgage, and how much silver and bitcoin you hold (priced live). Rename, reorder or merge lines; pick the category retirement contributions count toward.
 - **Distribution** (web): your categories (Cash & bonds, US stocks, …) and the funds in each (VTSAX *Vanguard Total Stock Market Index*, an Ally savings account, silver, gold, …). Each category has a target percent of the total and each fund a target percent of its category; click **Target %** or **Target $** to type either one, and the other is worked out (in gray). When a category's funds are more than 1% off 100%, their sum shows in red on each of them; when the categories are, it shows above the header. **Total to move** fills the Sell / buy column (sells add up to it, buys too). Click a row for its settings (description, whether it counts, how its value is worked out, its saved values, archive; Esc closes). Drag the grip at the right end to reorder, move a fund to another category, or archive it. A category's settings have **+ Custom fund**: one you enter yourself, as a dollar amount or as a quantity × a price (typed in, or the live silver / gold / bitcoin price). Archived funds, and new funds not yet in a category, are hidden and counted nowhere, but their history is kept (**Show archived**); the ones still holding money show in red. **Fund history** lists every saved value by date.
   - Changes show instantly and are saved to GitHub as one commit about a minute later, or right away with **Save now**.
@@ -79,7 +79,7 @@ See [CLAUDE.md](CLAUDE.md) for the architecture and [DATA_LAYOUT.md](DATA_LAYOUT
 
 - [x] Extension skeleton, GitHub storage, atomic commits, dedupe/preview
 - [x] Page capture tool for writing extractors
-- [x] Wells Fargo extractor, checking and credit card
+- [x] Wells Fargo extractor, checking and credit card; Account Summary balances (checking, savings, cards, rewards)
 - [x] Web dashboard on GitHub Pages: categories, notes, splits, buffered saves
 - [ ] Ally extractor, checking and credit card
 - [x] AI categorize: user-directed, rule-based suggestions with before/after review (Claude Haiku)

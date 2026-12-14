@@ -1,5 +1,6 @@
-// Wells Fargo extractor (connect.secure.wellsfargo.com account detail page).
-// Built from page captures taken 2026-11-15 (checking + Active Cash Visa).
+// Wells Fargo extractor (connect.secure.wellsfargo.com): account detail pages (transactions + balance,
+// captures 2026-11-15, checking + Active Cash Visa) and the Account Summary home page (every account's
+// balance for net worth, capture 2026-12-14; see extractSummary).
 //
 // Page facts:
 // - Transactions are in <table data-testid="transaction-table">. Column meaning comes from
@@ -175,6 +176,42 @@
     };
   }
 
+  // ---- Account Summary (home) page: balances only, for net worth. Capture 2026-12-14. ----
+  // Same URL as the detail pages. Each account is an <li data-testid="<account name>"> inside
+  // [data-testid=account-list] (one list each for bank accounts, cards, rewards), with children whose
+  // data-testid is the name plus "-title", "-masked-number" ("Account number ending in...7189"),
+  // "-balance" ("$4,312.68"), "-balance-descriptor" ("Available balance" / "Outstanding balance" /
+  // "Available rewards balance") and "-hot-task" ("Common tasks for checking account ending with ...7189":
+  // checking | savings | credit | rewards names the type).
+  const TILE_TYPES = [[/\bsavings\b/i, "savings"], [/\bchecking\b/i, "checking"], [/\brewards?\b/i, "rewards"], [/\bcredit\b|\bcard\b|visa|mastercard/i, "credit_card"], [/\bloan\b|mortgage|line of credit/i, "loan"]];
+  const OWED = new Set(["credit_card", "loan"]);
+
+  function extractSummary() {
+    const lists = FD.allElements(document).filter((el) => el.matches && el.matches('[data-testid="account-list"]'));
+    if (!lists.length) return null;
+    const snapshots = [];
+    const warnings = [];
+    for (const list of lists) {
+      for (const li of list.querySelectorAll("li[data-testid]")) {
+        const id = li.getAttribute("data-testid");
+        const part = (suffix, cls) => Array.from(li.querySelectorAll("[data-testid]")).find((e) => e.getAttribute("data-testid") === id + suffix) || li.querySelector(C(cls));
+        const amountEl = part("-balance", "AccountInformation__amount-field");
+        const numberEl = part("-masked-number", "MaskedNumber__masked-number");
+        if (!amountEl || !numberEl) continue; // not an account tile
+        const name = (text(part("-title", "AccountTitle__title")) || id).replace(/\s*®\s*/g, " ").replace(/\s+/g, " ").trim();
+        const last4 = FD.findLast4(text(numberEl)) || FD.lastDigits(text(numberEl));
+        const hint = `${text(part("-hot-task", "MainAccount__task-icon-container"))} ${name} ${text(part("-balance-descriptor", "BalanceDescriptor__balanceDescriptor"))}`;
+        const type = (TILE_TYPES.find(([re]) => re.test(hint)) || [])[1];
+        const cents = FD.parseAmountCents(text(amountEl));
+        if (!type) { warnings.push(`Skipped ${name}: couldn't tell what kind of account it is. Capture this page so the extractor can be updated.`); continue; }
+        if (cents == null) { warnings.push(`No balance for ${name}.`); continue; }
+        // a card's "Outstanding balance" is owed: negative for net worth (a credit shown as -$x comes out positive)
+        snapshots.push({ account: { name, last4, type }, balanceCents: OWED.has(type) ? -cents : cents });
+      }
+    }
+    return { method: "wellsfargo-summary", transactions: [], account: null, snapshots, warnings };
+  }
+
   FD.registerExtractor({
     id: "wellsfargo",
     institution: "wellsfargo",
@@ -183,6 +220,8 @@
     extract: () => {
       const r = extractWellsFargo();
       if (r && r.transactions.length) return r;
+      const home = extractSummary();
+      if (home && home.snapshots.length) return home;
       // layout changed or not on an account-detail page: fall back to heuristics
       const g = FD.genericExtract();
       return {

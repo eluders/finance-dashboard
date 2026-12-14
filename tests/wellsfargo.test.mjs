@@ -48,3 +48,21 @@ test("non-WF pages use the generic extractor", () => {
   assert.equal(r.transactions.length, 1);
   assert.equal(r.transactions[0].amountCents, -450);
 });
+
+test("WF Account Summary (home page): every account's balance for net worth; cards owed, rewards as is", () => {
+  const r = runExtractor(fixture("wf-summary.html"), WF_URL);
+  assert.equal(r.ok, true, r.error);
+  assert.equal(r.extractorId, "wellsfargo");
+  assert.equal(r.method, "wellsfargo-summary");
+  assert.deepEqual(r.transactions, []);
+  assert.deepEqual(r.snapshots, [
+    { account: { name: "Everyday Checking", last4: "1001", type: "checking" }, balanceCents: 123456 },
+    { account: { name: "Second Checking", last4: "1002", type: "checking" }, balanceCents: 2000 },
+    { account: { name: "Way2Save Savings", last4: "1003", type: "savings" }, balanceCents: 300000 },
+    { account: { name: "WELLS FARGO ACTIVE CASH VISA CARD", last4: "2001", type: "credit_card" }, balanceCents: -4567 },
+    { account: { name: "WELLS FARGO ACTIVE CASH VISA CARD", last4: "2002", type: "credit_card" }, balanceCents: 500 },
+    { account: { name: "WELLS FARGO REWARDS", last4: "3001", type: "rewards" }, balanceCents: 1234 },
+  ]);
+  assert.equal(r.warnings.length, 1);
+  assert.match(r.warnings[0], /Skipped Mystery Product/);
+});

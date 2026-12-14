@@ -11,7 +11,7 @@ import { el, fmtMoney, fmtDate } from "../extension/src/lib/ui.js";
 import { parseMoneyInput } from "../extension/src/lib/splits.js";
 import {
   emptyNetworth, snapshotsByAccount, effectiveLines, lineValue, series, putDated, asOf, priceOn, ASSETS, qtyKey,
-  positions, accountLabel, defaultAlloc, upgradeAlloc, allocModel, rebalance, listPcts, fundHistory, FUND_NAMES,
+  positions, balanceKey, accountLabel, defaultAlloc, upgradeAlloc, allocModel, rebalance, listPcts, fundHistory, FUND_NAMES,
 } from "../extension/src/lib/networth.js";
 import { stackedAreaChart } from "./lib/stack-chart.js";
 
@@ -326,10 +326,10 @@ const GRIP = '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"
 const icon = (cls, svg) => { const s = el("span", { class: cls }); s.innerHTML = svg; return s; };
 // where the extension reads each institution's balances (shown under "How it's valued")
 const INST_PAGE = {
-  wellsfargo: "the Wells Fargo account page", ally: "Ally's Snapshot page (the Current column)", fidelity: "Fidelity's Positions page",
+  wellsfargo: "the Wells Fargo Account Summary or account page", ally: "Ally's Snapshot page (the Current column)", fidelity: "Fidelity's Positions page",
   guideline: "Guideline's Portfolio page", ascensus: "the Ascensus statement (dated by the statement)", bofahsa: "the BofA HSA Activity page (cash + investments)",
 };
-const ACCOUNT_KIND = { checking: "checking balance", savings: "savings balance", credit_card: "credit card balance (owed)", brokerage: "brokerage cash" };
+const ACCOUNT_KIND = { checking: "checking balance", savings: "savings balance", credit_card: "credit card balance (owed)", rewards: "rewards balance", brokerage: "brokerage cash" };
 const PRICE_SOURCE = (asset) => `https://api.gold-api.com/price/${asset}`;
 const TICKER = /^[A-Z][A-Z0-9.\-]{0,9}$/;
 
@@ -379,7 +379,7 @@ export function renderDistribution(body) {
   const L = lines();
   const d = today();
   const accts = acctById();
-  const pos = positions(L, nw, snaps, d).filter((p) => p.cents);
+  const pos = positions(L, nw, snaps, d, accts).filter((p) => p.cents);
   // a line you enter yourself is a fund even before it has a value (e.g. a new custom fund)
   for (const l of L) {
     if (l.kind !== "accounts" && !pos.some((p) => p.lineId === l.id)) {
@@ -613,7 +613,7 @@ export function renderDistribution(body) {
       const page = INST_PAGE[a?.institution] || "the account's page";
       if (p.src === "holding") out.push(`${where}: ${dollars(p.cents)}, read by the extension from ${page}; saved ${fmtDate(p.date)}.`);
       else if (p.src === "uninvested") out.push(`${where}: ${dollars(p.cents)} = the account's balance minus its funds (cash not in a fund); saved ${fmtDate(p.date)}.`);
-      else if (p.src === "balance") out.push(`${where}: the account's balance, ${dollars(p.cents)}, read by the extension from ${page}; saved ${fmtDate(p.date)}.${a?.type === "credit_card" ? " A card's balance is owed, so it counts as negative." : ""}`);
+      else if (p.src === "balance") out.push(`${where}: the account's balance, ${dollars(p.cents)}, read by the extension from ${page}; saved ${fmtDate(p.date)}.${a?.type === "credit_card" ? " A card's balance is owed, so it counts as negative." : a?.type === "rewards" && key !== `ACCOUNT:${p.accountId}` ? " Rewards count as cash in the checking account on their net worth line." : ""}`);
     }
     if (!out.length) {
       const seen = savedValues(key)[0];
@@ -635,7 +635,7 @@ export function renderDistribution(body) {
       for (const h of hist) {
         const a = accts.get(h.accountId);
         for (const r of h.funds) {
-          const k = r.key === "BALANCE" ? `ACCOUNT:${h.accountId}` : r.key;
+          const k = r.key === "BALANCE" ? balanceKey(h.accountId, L, accts) : r.key;
           if (k !== key) continue;
           for (const [dt, c] of Object.entries(r.values)) out.push({ date: dt, where: a ? acctName(a) : h.accountId, cents: c });
         }

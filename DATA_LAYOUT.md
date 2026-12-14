@@ -19,7 +19,7 @@ Retirement contributions (Guideline, Ascensus, HSA) are stored as transactions i
 
 ## Account
 ```json
-{ "id": "wellsfargo-checking-1234", "institution": "wellsfargo", "type": "checking|savings|credit_card|brokerage|ira_roth|401k|hsa|529",
+{ "id": "wellsfargo-checking-1234", "institution": "wellsfargo", "type": "checking|savings|credit_card|rewards|brokerage|ira_roth|401k|hsa|529",
   "name": "Everyday Checking", "last4": "1234", "createdAt": "…" }
 ```
 
