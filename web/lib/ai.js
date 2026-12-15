@@ -15,7 +15,7 @@
 //   category <id> | category none current category ("none" = uncategorized)
 // Optionally followed by a line "NOTES:" and the complete updated AI notes (the AI's long-term memory,
 // ai-notes.md in the data repo). The user approves note changes together with the category changes.
-import { ARCHIVE_ID, archivedAt } from "../../extension/src/lib/categories.js";
+import { ARCHIVE_ID, archivedAt, realCategories } from "../../extension/src/lib/categories.js";
 
 export const MODELS = {
   "claude-haiku-5-5": { label: "Claude Haiku 5.5 (cheapest)", inPerM: 0.10, outPerM: 0.50, inPerMLong: 0.50, outPerMLong: 2.50, longAbove: 100_000 },
@@ -48,7 +48,7 @@ export const merchantKey = (d) => String(d || "").toUpperCase().replace(/[^A-Z0-
  */
 export function buildPrompt({ txns, categories, allowed, instructions = "", examples = [], accounts = {}, aiNotes = "", oneTime = false }) {
   const refs = [...txns].sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
-  const catLines = categories.groups.flatMap((g) => g.categories.filter((c) => allowed.has(c.id)).map((c) => `${c.id} = ${g.name} > ${c.name}${c.archivedFrom ? ` (archived: only for dates before ${c.archivedFrom}-01)` : ""}`));
+  const catLines = categories.groups.flatMap((g) => realCategories(g).filter((c) => allowed.has(c.id)).map((c) => `${c.id} = ${g.name} > ${c.name}${c.archivedFrom ? ` (archived: only for dates before ${c.archivedFrom}-01)` : ""}`));
   if (allowed.has(ARCHIVE_ID)) catLines.push(`${ARCHIVE_ID} = hide it (transfers, card payments, duplicates, anything that shouldn't count as spending)`);
 
   const system = [
@@ -130,7 +130,7 @@ export function ambiguousMerchants(txns, { maxMerchants = 80, perMerchant = 6 } 
 
 /** "Notes only" session: fold what the user explains into the AI notes. No transactions; reply = the new notes. */
 export function buildNotesUpdatePrompt({ categories, aiNotes, instructions }) {
-  const catLines = categories.groups.flatMap((g) => g.categories.map((c) => `${c.id} = ${g.name} > ${c.name}`));
+  const catLines = categories.groups.flatMap((g) => realCategories(g).map((c) => `${c.id} = ${g.name} > ${c.name}`));
   const system = [
     "You maintain short categorization notes for one household's personal finances. Another model reads them to categorize transactions.",
     "The household is explaining something they want remembered. Merge it into the current notes: add it, or update or replace whatever it contradicts. Keep everything else that is still true.",
@@ -146,7 +146,7 @@ export function buildNotesUpdatePrompt({ categories, aiNotes, instructions }) {
 
 /** Request for rewriting the AI-kept notes from the household's categorization history. Reply = the new notes. */
 export function buildNotesPrompt({ categories, aiNotes, examples, ambiguous }) {
-  const catLines = categories.groups.flatMap((g) => g.categories.map((c) => `${c.id} = ${g.name} > ${c.name}`));
+  const catLines = categories.groups.flatMap((g) => realCategories(g).map((c) => `${c.id} = ${g.name} > ${c.name}`));
   const system = [
     "You maintain short categorization notes for one household's personal finances. Another model reads them to categorize new transactions.",
     "Write plain markdown bullets, at most about 60 lines. Capture patterns that are NOT obvious from a merchant's name: merchants whose category depends on amount or note, recurring payments, what gets archived (transfers, card payments), trip habits.",
@@ -277,7 +277,7 @@ export function evaluateRules(rules, refs, accounts = {}, categories = null) {
   for (const [i, ri] of winner) {
     const t = refs[i];
     const to = rules[ri].category;
-    if (to && archivedAt(cat.get(to), t.date)) continue;
+    if (to && (archivedAt(cat.get(to), t.date) || cat.get(to)?.formula)) continue; // nor into a formula category
     if ((t.category || null) !== to) proposals.push({ ref: i + 1, t, from: t.category || null, to, rule: ri });
   }
   proposals.sort((a, b) => a.rule - b.rule || (a.t.date < b.t.date ? -1 : 1));

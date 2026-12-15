@@ -1,8 +1,13 @@
 // Category taxonomy: ordered groups, each with ordered categories.
-//   categories.json v2: { version: 2, groups: [{ id, name, color?, sectionBreak?, note?, formula?, categories: [{ id, name, archivedFrom?, note? }] }] }
+//   categories.json v2: { version: 2, groups: [{ id, name, color?, sectionBreak?, note?, formula?, categories: [{ id, name, archivedFrom?, note?, formula? }] }] }
 // A formula group (`formula: [{ sign: 1 | -1, group: <regular group id> }]`) holds no categories: on the
 // Summary its row is the signed sum of those groups' totals (e.g. Income + Bills − Savings). It sits in
 // the same list as the regular groups, so it's ordered, colored and section-broken the same way.
+// A formula category (`formula: [{ sign: 1 | -1, category: <regular category id> }]`, in a regular group)
+// holds no transactions: on the Summary its row is the signed sum of those categories' amounts, each as its
+// own row shows it, put in its group's direction (money received in a money-in group like Income, money
+// spent otherwise), and it counts in its group like any category. E.g. "Work investments" in Investments
+// = the 401k contributions filed elsewhere. Never offered in dropdowns, filters or to the AI.
 // archivedFrom ("YYYY-MM") retires a category from that month on: earlier months still show it, later
 // months show it grayed out, and transactions still in it from then on are flagged for reassigning.
 // pages (optional): [{ id, name, categories: [category id], formulas?: [formula group id] }]: the
@@ -52,6 +57,22 @@ export function formulaTerms(g, doc) {
   return (g?.formula || []).map((t) => ({ sign: t.sign < 0 ? -1 : 1, group: byId.get(t.group) })).filter((t) => t.group);
 }
 
+export const isFormulaCat = (c) => Array.isArray(c?.formula);
+
+/** A formula category's terms with their categories looked up (missing or formula categories are dropped). */
+export function catFormulaTerms(c, doc) {
+  const byId = new Map((doc?.groups || []).filter((g) => !isFormula(g)).flatMap((g) => g.categories.filter((x) => !isFormulaCat(x)).map((x) => [x.id, x])));
+  return (c?.formula || []).map((t) => ({ sign: t.sign < 0 ? -1 : 1, cat: byId.get(t.category) })).filter((t) => t.cat);
+}
+
+/** "Eli 401k + Julia work investments" */
+export function catFormulaText(c, doc) {
+  return catFormulaTerms(c, doc).map((t, i) => `${t.sign < 0 ? (i ? "− " : "−") : i ? "+ " : ""}${t.cat.name}`).join(" ") || "(empty)";
+}
+
+/** Categories a transaction can be put in (formula categories hold none). */
+export const realCategories = (g) => g.categories.filter((c) => !isFormulaCat(c));
+
 /** "Income + Bills − Savings" */
 export function formulaText(g, doc) {
   return formulaTerms(g, doc).map((t, i) => `${t.sign < 0 ? (i ? "− " : "−") : i ? "+ " : ""}${t.group.name}`).join(" ") || "(empty)";
@@ -75,6 +96,7 @@ export function validateCategories(doc) {
   if (doc?.version !== 2 || !Array.isArray(doc.groups)) throw new Error("Bad categories document.");
   const ids = new Set();
   const regular = new Set(doc.groups.filter((g) => !isFormula(g)).map((g) => g.id));
+  const realCats = new Set(doc.groups.flatMap((g) => g.categories || []).filter((c) => !isFormulaCat(c)).map((c) => c.id));
   for (const g of doc.groups) {
     if (!g.name?.trim()) throw new Error("Every group needs a name.");
     if (g.color != null && !/^#[0-9a-f]{6}$/i.test(g.color)) throw new Error(`Group "${g.name}" has a bad color "${g.color}".`);
@@ -94,6 +116,13 @@ export function validateCategories(doc) {
       if (c.archivedFrom != null && !/^\d{4}-(0[1-9]|1[0-2])$/.test(c.archivedFrom)) throw new Error(`"${c.name}" has a bad archive month "${c.archivedFrom}".`);
       if (c.note != null && (typeof c.note !== "string" || c.note.length > 2000)) throw new Error(`The note on "${c.name}" is too long (2000 characters max).`);
       if (c.id === ARCHIVE_ID) throw new Error(`"${c.name}" uses the id reserved for the built-in Archive.`);
+      if (c.formula != null) {
+        if (!isFormulaCat(c)) throw new Error(`Formula category "${c.name}" has a bad formula.`);
+        for (const t of c.formula) {
+          if (t?.sign !== 1 && t?.sign !== -1) throw new Error(`Formula category "${c.name}" has a term that isn't + or −.`);
+          if (!realCats.has(t.category)) throw new Error(`Formula category "${c.name}" uses a category that doesn't exist (or is itself a formula).`);
+        }
+      }
       ids.add(c.id);
     }
   }

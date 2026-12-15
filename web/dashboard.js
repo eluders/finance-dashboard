@@ -3,7 +3,7 @@
 // Tabs: #summary (per category per month with prediction rows, + category editor), #transactions, #settings.
 import { fmtMoney, fmtDate, el, accountBadge, accountColor } from "../extension/src/lib/ui.js";
 import { resolveSplits, parseMoneyInput } from "../extension/src/lib/splits.js";
-import { categoryIndex, uniqueId, validateCategories, archivedAt, isFormula, formulaTerms, formulaText, ARCHIVE_ID } from "../extension/src/lib/categories.js";
+import { categoryIndex, uniqueId, validateCategories, archivedAt, isFormula, formulaTerms, formulaText, isFormulaCat, catFormulaTerms, catFormulaText, realCategories, ARCHIVE_ID } from "../extension/src/lib/categories.js";
 import { emptyBudget, budgetEntry, entryMonths, entryAvg, setMonthly, setMonth, rebaseBudget, fyOf, fyPos, fyMonth, fyMonthNames, fyRangeText, DEFAULT_FY_START } from "../extension/src/lib/budget.js";
 import { applyState, editableState, trackedCents } from "../extension/src/lib/edits.js";
 import { onStorageChanged } from "../extension/src/lib/platform.js";
@@ -205,7 +205,7 @@ function setCategories(doc) {
   if ($("filterCategory")) buildCategoryFilter();
   const esc = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/"/g, "&quot;");
   catOptionsHtml = `<option value="">Uncategorized</option>` + doc.groups.filter((g) => !isFormula(g)).map((g) =>
-    `<optgroup label="${esc(g.name)}">${g.categories.map((c) => `<option value="${esc(c.id)}"${c.archivedFrom ? ` data-from="${esc(c.archivedFrom)}"` : ""}>${esc(c.name)}</option>`).join("")}</optgroup>`).join("")
+    `<optgroup label="${esc(g.name)}">${realCategories(g).map((c) => `<option value="${esc(c.id)}"${c.archivedFrom ? ` data-from="${esc(c.archivedFrom)}"` : ""}>${esc(c.name)}</option>`).join("")}</optgroup>`).join("")
     + `<optgroup label="Hidden"><option value="${ARCHIVE_ID}">Archive</option></optgroup>`;
 }
 
@@ -438,6 +438,30 @@ function renderTable(body) {
   const avgDiv = months.length ? months.at(-1) - months[0] + 1 : 0;
   const goto = (category, m) => () => openTransactions({ category, date: m == null ? `fy:${year}` : yms[m], account: acct });
   const names = compact ? yms.map((ym) => MONTHS[+ym.slice(5) - 1]) : fyMonthNames(fyStart());
+  // A formula works on each group's amount as its row shows it, so "Income − Spending" means what it says:
+  // a group that's money in overall (all-time net outflow below zero, e.g. Income) counts as money
+  // received; any other group counts as money spent. A refund month in a spending group still lowers
+  // it, rather than flipping to a positive amount. Predictions are always entered as amounts, so they
+  // need no flip. (Formula categories don't decide a group's direction.)
+  const fcats = cats.groups.flatMap((g) => (isFormula(g) ? [] : g.categories.filter(isFormulaCat).map((c) => ({ c, g }))));
+  const allTime = fcats.length || cats.groups.some(isFormula) || showDelta ? allTimeTotals() : null;
+  const dirOf = (grp) => (grp.categories.reduce((a, c) => a + (isFormulaCat(c) ? 0 : allTime.get(c.id) || 0), 0) < 0 ? -1 : 1);
+  // A formula category: the signed sum of its categories, each as its own row shows it (money in as
+  // received, money out as spent), put in its group's direction, so it adds to its group like any category.
+  // Filled into sums / lastSums / allTime here, so totals, averages, deltas and formulas just work.
+  {
+    const termDir = (id) => ((allTime.get(id) || 0) < 0 ? -1 : 1);
+    for (const { c, g } of fcats) {
+      const gd = dirOf(g), terms = catFormulaTerms(c, cats);
+      const mix = (map) => {
+        const arrs = terms.map((t) => [gd * t.sign * termDir(t.cat.id), map.get(t.cat.id)]).filter(([, a]) => a);
+        if (arrs.length) map.set(c.id, arrs.reduce((acc, [k, a]) => acc.map((v, i) => v + k * a[i]), Array(arrs[0][1].length).fill(0)));
+      };
+      mix(sums);
+      mix(lastSums);
+      allTime.set(c.id, terms.reduce((a, t) => a + gd * t.sign * termDir(t.cat.id) * (allTime.get(t.cat.id) || 0), 0));
+    }
+  }
   const catArr = (id) => sums.get(id) || Array(12).fill(0);
   const off = (c, m) => archivedAt(c, yms[m]);
   // shown if in use for at least one month of this year, or if money is still in it
@@ -446,9 +470,14 @@ function renderTable(body) {
   const visible = (c) => onPage(c) && (!c.archivedFrom || c.archivedFrom > yms[0] || catArr(c.id).some((v) => v));
   const entry = (id) => budgetEntry(budget, year, id);
   // predictions for archived months don't count (they're kept, in case the category comes back)
-  const predMonths = (c) => (compact
+  // a formula category's predictions: the signed sum of its categories' (amounts, so no flip)
+  const predMonths = (c) => (isFormulaCat(c) ? formulaPred(c) : compact
     ? yms.map((ym, m) => (off(c, m) ? null : entryMonths(budgetEntry(budget, fyLabel(`${ym}-01`), c.id))[fyPos(ym, fyStart())]))
     : entryMonths(entry(c.id)).map((v, m) => (off(c, m) ? null : v)));
+  const formulaPred = (c) => {
+    const per = catFormulaTerms(c, cats).map((t) => [t.sign, predMonths(t.cat)]);
+    return cols.map((m) => (off(c, m) ? null : per.reduce((v, [k, p]) => (p[m] == null ? v : (v || 0) + k * p[m]), null)));
+  };
   const predAvg = (cs) => cs.reduce((s, c) => {
     const v = predMonths(c).filter((x) => x != null);
     return s + (v.length ? Math.round(v.reduce((a, b) => a + b, 0) / 12) : 0);
@@ -586,8 +615,7 @@ function renderTable(body) {
    * note: { key, name, note } for the note icon. formula: the formula's text (formula groups), whose
    *        amounts show their sign (−$X in red), predicted ones too.
    */
-  const line = (label, arr, { cls = "", category = null, offAt = () => false, strayAt = () => false, archived = null, aggTerms = null, note = null, formula = null, last = 0, delta = null } = {}) => {
-    const signed = !!formula;
+  const line = (label, arr, { cls = "", category = null, offAt = () => false, strayAt = () => false, archived = null, aggTerms = null, note = null, formula = null, signed = !!formula, last = 0, delta = null } = {}) => {
     const total = arr.reduce((a, b) => a + b, 0);
     const monthTds = cols.map((m) => {
       const stray = !!arr[m] && strayAt(m);
@@ -654,13 +682,6 @@ function renderTable(body) {
 
   const blocks = [];
   const groupArr = (cs) => sumArr(cs.map((c) => catArr(c.id)));
-  // A formula works on each group's amount as its row shows it, so "Income − Spending" means what it says:
-  // a group that's money in overall (all-time net outflow below zero, e.g. Income) counts as money
-  // received; any other group counts as money spent. A refund month in a spending group still lowers
-  // it, rather than flipping to a positive amount. Predictions are always entered as amounts, so they
-  // need no flip.
-  const allTime = cats.groups.some(isFormula) || showDelta ? allTimeTotals() : null;
-  const dirOf = (grp) => (grp.categories.reduce((a, c) => a + (allTime.get(c.id) || 0), 0) < 0 ? -1 : 1);
   cats.groups.forEach((g) => {
     const brk = g.sectionBreak && blocks.length ? " section-start" : "";
     if (isFormula(g)) {
@@ -681,6 +702,11 @@ function renderTable(body) {
     const dir = showDelta ? dirOf(g) : 1; // a money-in group (e.g. Income): more than predicted is better
     const rows = [paint(line(g.name, sumArr(cs.map((c) => catArr(c.id))), { cls: "group-row", category: `g:${g.id}`, aggTerms: [{ sign: 1, cs }], offAt: allOff, strayAt: anyStray, last: lastTotal(cs.map((c) => c.id)), delta: showDelta ? deltaOf([{ sign: 1, dir, cs }]) : null }), g, "group", `g:${g.id}`)];
     for (const c of cs) {
+      if (isFormulaCat(c)) {
+        // no transactions of its own: no links and no entry row (its prediction comes from its categories)
+        rows.push(paint(line(c.name, catArr(c.id), { cls: `cat-line formula-cat${c.archivedFrom ? " archived-cat" : ""}`, formula: catFormulaText(c, cats), signed: false, offAt: (m) => off(c, m), archived: c.archivedFrom || null, note: compact ? null : { key: c.id, name: c.name, note: c.note }, aggTerms: [{ sign: 1, cs: [c] }], last: lastTotal([c.id]), delta: showDelta ? deltaOf([{ sign: 1, dir, cs: [c] }]) : null }), g, "cat", c.id));
+        continue;
+      }
       rows.push(paint(line(c.name, catArr(c.id), { cls: `cat-line${c.archivedFrom ? " archived-cat" : ""}`, category: c.id, offAt: (m) => off(c, m), strayAt: (m) => off(c, m), archived: c.archivedFrom || null, note: compact ? null : { key: c.id, name: c.name, note: c.note }, aggTerms: showPred ? null : [{ sign: 1, cs: [c] }], last: lastTotal([c.id]), delta: showDelta ? deltaOf([{ sign: 1, dir, cs: [c] }]) : null }), g, "cat", c.id));
       if (showPred) rows.push(paint(predCatLine(c), g, "cat"));
     }
@@ -1245,12 +1271,17 @@ function drawCategoryEditor() {
         const old = c.id;
         c.id = uniqueId(name.value, allIds().filter((id) => id !== c.id));
         for (const p of pages) p.categories = p.categories.map((id) => (id === old ? c.id : id));
+        for (const f of draft.groups.flatMap((x) => x.categories).filter(isFormulaCat)) for (const t of f.formula) if (t.category === old) t.category = c.id;
       }
       markDirty();
     };
     const n = used[c.id] || 0;
     const del = el("button", { class: "icon", title: n ? `Used by ${n} transactions. Recategorize them first.` : "Delete category", disabled: n > 0 }, "✕");
-    del.onclick = () => { g.categories.splice(g.categories.indexOf(c), 1); drawCategoryEditor(); };
+    del.onclick = () => {
+      g.categories.splice(g.categories.indexOf(c), 1);
+      for (const f of draft.groups.flatMap((x) => x.categories).filter(isFormulaCat)) f.formula = f.formula.filter((t) => t.category !== c.id); // formulas drop it
+      drawCategoryEditor();
+    };
     // Archive: from the chosen month on, the category is grayed out on the Summary and no longer offered
     let archive;
     if (c.archivedFrom) {
@@ -1266,9 +1297,35 @@ function drawCategoryEditor() {
     const row = el("div", { class: `row ${c.archivedFrom ? "archived-row" : "cat-row"}` });
     if (c.archivedFrom) row.append(name, el("span", { class: "muted group-of", title: "Its group in earlier years" }, g.name));
     else row.append(dragHandle(row, "cat"), name);
+    if (isFormulaCat(c)) {
+      row.classList.add("fcat-row");
+      name.before(el("span", { class: "formula-badge", title: "Formula category: adds and subtracts other categories" }, "="));
+      row.append(fcatTerms(c));
+    }
     row.append(el("span", { class: "muted", style: "min-width:60px" }, n ? `${n} used` : ""), archive, del, catChecks(c));
     catOf.set(row, c);
     return row;
+  };
+
+  /** A formula category's terms: +/− and a category (any regular one, in any group), inline in its row. */
+  const fcatTerms = (c) => {
+    const opts = () => draft.groups.filter((x) => !isFormula(x)).map((x) => el("optgroup", { label: x.name },
+      realCategories(x).map((y) => el("option", { value: y.id }, y.archivedFrom ? `${y.name} (archived)` : y.name))));
+    const term = (t, i) => {
+      const sign = el("select", { class: "term-sign", "aria-label": `${c.name} term ${i + 1}: add or subtract` }, el("option", { value: "1" }, "+"), el("option", { value: "-1" }, "−"));
+      sign.value = String(t.sign);
+      sign.onchange = () => { t.sign = +sign.value; markDirty(); };
+      const cat = el("select", { class: "term-cat", "aria-label": `${c.name} term ${i + 1}: category` }, opts());
+      cat.value = t.category;
+      cat.onchange = () => { t.category = cat.value; markDirty(); };
+      const del = el("button", { class: "icon", title: "Remove this term" }, "✕");
+      del.onclick = () => { c.formula.splice(c.formula.indexOf(t), 1); drawCategoryEditor(); };
+      return el("span", { class: "fcat-term" }, sign, cat, del);
+    };
+    const first = draft.groups.filter((x) => !isFormula(x)).flatMap(realCategories)[0];
+    const add = el("button", { class: "icon", disabled: !first || null, title: "Add or subtract another category" }, "+ Category term");
+    add.onclick = () => { c.formula.push({ sign: 1, category: first.id }); drawCategoryEditor(); };
+    return el("span", { class: "fcat-terms" }, c.formula.map(term), c.formula.length ? null : el("span", { class: "muted" }, "no terms yet"), add);
   };
 
   const regularGroups = () => draft.groups.filter((x) => !isFormula(x));
@@ -1329,6 +1386,12 @@ function drawCategoryEditor() {
     noColor.onclick = () => { delete g.color; drawCategoryEditor(); };
     const addCat = el("button", {}, "+ Category");
     addCat.onclick = () => { g.categories.push({ id: uniqueId("new_category", allIds()), name: "New category" }); drawCategoryEditor(); };
+    const addFcat = el("button", { title: "A category that holds no transactions: its row adds and subtracts other categories (from any group), and it counts in this group" }, "+ Formula category");
+    addFcat.onclick = () => {
+      const first = draft.groups.filter((x) => !isFormula(x)).flatMap(realCategories)[0];
+      g.categories.push({ id: uniqueId("new_formula", allIds()), name: "New formula", formula: first ? [{ sign: 1, category: first.id }] : [] });
+      drawCategoryEditor();
+    };
     const brk = el("button", { class: `icon break-toggle${g.sectionBreak ? " on" : ""}`, title: "Leave a bigger gap before this group on the Summary", disabled: gi === 0 }, "Section break");
     brk.onclick = () => { if (g.sectionBreak) delete g.sectionBreak; else g.sectionBreak = true; drawCategoryEditor(); };
     const active = g.categories.filter((c) => !c.archivedFrom);
@@ -1344,7 +1407,7 @@ function drawCategoryEditor() {
     if (!active.length) list.append(el("div", { class: "muted cat-empty" }, `Drag categories here${nArchived ? ` (${nArchived} archived)` : ""}`));
 
     const gEl = el("div", { class: `cat-group${g.sectionBreak && gi > 0 ? " section-start" : ""}${g.color ? " colored" : ""}`, style: g.color ? `--gc: ${g.color}` : null });
-    gEl.append(el("div", { class: "row" }, dragHandle(gEl, "group"), color, gname, addCat, brk, delGroup, noColor, groupChecks(g)), list);
+    gEl.append(el("div", { class: "row" }, dragHandle(gEl, "group"), color, gname, addCat, addFcat, brk, delGroup, noColor, groupChecks(g)), list);
     groupOf.set(gEl, g);
     // a category dragged anywhere over a group (even an empty one) lands in that group's list
     gEl.addEventListener("dragover", (e) => { if (drag?.kind === "cat") { list.querySelector(".cat-empty")?.remove(); dropInto(list, ".cat-row", e); } });
@@ -1391,6 +1454,8 @@ function drawCategoryEditor() {
     // drop page ticks for categories / formula groups that were deleted
     const catIds = new Set(draft.groups.flatMap((g) => g.categories.map((c) => c.id)));
     const formulaIds = new Set(draft.groups.filter(isFormula).map((g) => g.id));
+    const realIds = new Set(draft.groups.flatMap(realCategories).map((c) => c.id));
+    for (const f of draft.groups.flatMap((g) => g.categories).filter(isFormulaCat)) f.formula = f.formula.filter((t) => realIds.has(t.category));
     for (const p of draft.pages || []) {
       p.name = p.name.trim();
       p.categories = p.categories.filter((id) => catIds.has(id));
@@ -1412,7 +1477,7 @@ function drawCategoryEditor() {
 
   box.append(el("div", { class: "card" },
     el("div", { class: "row", style: "justify-content:space-between" }, el("h2", { style: "margin:0" }, "Edit categories"), el("span", { id: "catDirty", class: "warn" }, dirty() ? "Unsaved changes" : "")),
-    el("div", { class: "muted", style: "margin:4px 0 8px" }, "\"+ Page\" adds a column of checkboxes at the right: a page of your own (say, one per person) that shows up as a tab at the top right and is the Summary with only the ticked categories. Drag ☰ to reorder groups and categories, or to move a category into another group. This order is used in the summary and the dropdowns. Renaming keeps existing transactions linked. \"Section break\" leaves a bigger gap before this group on the Summary. \"Archive…\" retires a category from a month you pick and moves it into the ARCHIVE section at the bottom: earlier years still show it in its group, later months are grayed out, and anything still in it then shows red. A formula group (=) is a row that adds and subtracts other groups' totals, each as its row shows it (Income as money received, the others as money spent), so Income − Spending is what you kept. Its result shows its sign: −$X in red is a shortfall."),
+    el("div", { class: "muted", style: "margin:4px 0 8px" }, "\"+ Page\" adds a column of checkboxes at the right: a page of your own (say, one per person) that shows up as a tab at the top right and is the Summary with only the ticked categories. Drag ☰ to reorder groups and categories, or to move a category into another group. This order is used in the summary and the dropdowns. Renaming keeps existing transactions linked. \"Section break\" leaves a bigger gap before this group on the Summary. \"Archive…\" retires a category from a month you pick and moves it into the ARCHIVE section at the bottom: earlier years still show it in its group, later months are grayed out, and anything still in it then shows red. A formula group (=) is a row that adds and subtracts other groups' totals, each as its row shows it (Income as money received, the others as money spent), so Income − Spending is what you kept. Its result shows its sign: −$X in red is a shortfall. A formula category (= inside a group, \"+ Formula category\") holds no transactions: its row adds and subtracts other categories from any group, each as its row shows it, and counts in its own group, e.g. work retirement contributions shown as income in Income and as invested in Investments."),
     el("div", { class: "row", style: "margin-bottom:10px" }, actions()),
     pageHead,
     groupsEl,

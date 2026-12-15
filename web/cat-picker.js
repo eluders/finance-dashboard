@@ -1,12 +1,12 @@
 // Checkbox category picker: groups with tri-state group boxes, All / None, and a per-row "only".
 // `set` holds category ids plus the specials UNCAT ("__uncat") and ARCHIVE_ID; it's mutated in place.
 import { el } from "../extension/src/lib/ui.js";
-import { ARCHIVE_ID, isFormula } from "../extension/src/lib/categories.js";
+import { ARCHIVE_ID, isFormula, realCategories } from "../extension/src/lib/categories.js";
 
 export const UNCAT = "__uncat";
 
 export function pickerIds(cats, { uncat = true, archive = true } = {}) {
-  return [...(uncat ? [UNCAT] : []), ...(archive ? [ARCHIVE_ID] : []), ...cats.groups.flatMap((g) => g.categories.map((c) => c.id))];
+  return [...(uncat ? [UNCAT] : []), ...(archive ? [ARCHIVE_ID] : []), ...cats.groups.flatMap((g) => realCategories(g).map((c) => c.id))];
 }
 
 export function describeSelection(set, cats, opts) {
@@ -53,11 +53,11 @@ export function catPicker({ label, set, cats, uncat = true, archive = true, popo
       archive ? Object.assign(el("button", { class: "icon", type: "button" }, "All but Archive"), { onclick: () => { setAll(pickerIds(cats, opts), true); setAll([ARCHIVE_ID], false); } }) : null),
     el("div", { class: "cat-picker-special" }, uncat ? item(UNCAT, "Uncategorized") : null, archive ? item(ARCHIVE_ID, "Archive") : null),
     el("div", { class: "cat-picker-groups" }, cats.groups.filter((g) => !isFormula(g)).map((g) => {
-      const ids = g.categories.map((c) => c.id);
+      const ids = realCategories(g).map((c) => c.id);
       const gcb = el("input", { type: "checkbox" });
       gcb.onchange = () => setAll(ids, gcb.checked);
       groupBoxes.push({ cb: gcb, ids });
-      return el("div", { class: "cat-picker-group" }, el("label", { class: "cb group" }, gcb, g.name), el("div", {}, g.categories.map((c) => item(c.id, c.archivedFrom ? `${c.name} (archived)` : c.name, c.archivedFrom ? "archived-cat" : ""))));
+      return el("div", { class: "cat-picker-group" }, el("label", { class: "cb group" }, gcb, g.name), el("div", {}, realCategories(g).map((c) => item(c.id, c.archivedFrom ? `${c.name} (archived)` : c.name, c.archivedFrom ? "archived-cat" : ""))));
     })));
   box.append(summary, body);
   if (popover) document.addEventListener("click", (e) => { if (box.open && !box.contains(e.target)) box.open = false; });

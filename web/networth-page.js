@@ -144,7 +144,7 @@ function accountStrip(inst, rerender) {
     if (a && (CONTRIBUTES.test(a.type) || (hasTx && !/^(checking|savings|credit_card|rewards)$/.test(a.type)))) {
       cat = el("select", { class: "nw-contrib", "aria-label": `Category for ${label} contributions`, title: "Contributions to this account count toward this category on the Summary" },
         el("option", { value: "" }, "Contributions: no category"),
-        ctx.cats.groups.filter((g) => !g.formula).map((g) => el("optgroup", { label: g.name }, g.categories.filter((c) => !c.archivedFrom).map((c) => el("option", { value: c.id }, `Contributions → ${c.name}`)))));
+        ctx.cats.groups.filter((g) => !g.formula).map((g) => el("optgroup", { label: g.name }, g.categories.filter((c) => !c.archivedFrom && !c.formula).map((c) => el("option", { value: c.id }, `Contributions → ${c.name}`)))));
       cat.value = nw.contrib[id] || "";
       cat.onchange = () => {
         const prev = nw.contrib[id] || null;

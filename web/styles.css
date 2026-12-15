@@ -312,10 +312,14 @@ table.summary th.last-year { color: #a3a8b3; }
 /* a formula's result shows its sign; below zero (a shortfall) it's red, predicted lines too */
 table.summary tr.formula-row td.neg, table.summary tr.formula-row .pred.neg { color: var(--bad); }
 table.summary tr.formula-row td.last-year.neg { color: #d08a82; }
-tr.formula-row .formula-name::before { content: "="; color: var(--muted); font-weight: 400; margin-right: 5px; }
+tr.formula-row .formula-name::before, tr.formula-cat .formula-name::before { content: "="; color: var(--muted); font-weight: 400; margin-right: 5px; }
 .formula-badge { font-weight: 700; color: var(--muted); width: 14px; text-align: center; flex: none; }
 .formula-preview { font-size: 12px; max-width: 360px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .formula-terms .term-row { gap: 6px; }
+.fcat-terms { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; font-size: 12px; }
+.fcat-term { display: inline-flex; align-items: center; gap: 3px; }
+.fcat-term select { font-size: 12px; max-width: 200px; }
+tr.formula-cat td.label { cursor: default; }
 .term-sign { width: 48px; font-weight: 700; }
 .term-group { min-width: 180px; }
 .cat-group.colored .formula-terms { border-left: 2px solid var(--gc); padding-left: 6px; margin-left: 22px; }

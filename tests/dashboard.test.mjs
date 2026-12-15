@@ -1135,6 +1135,58 @@ test("formula groups: a row that adds and subtracts other groups' totals; ordere
   assert.ok(!$$("#filterCategory .cat-picker-group label.group").some((l) => l.textContent === "Same as Food"), "not in the category filter");
 });
 
+test("formula categories: a category row that adds up other categories (from any group) and counts in its own group", async () => {
+  await go("#summary");
+  if ($("#sumPred").classList.contains("on")) $("#sumPred").click();
+  if ($("#sumDelta").classList.contains("on")) $("#sumDelta").click();
+  const actual = (td) => (td.firstChild?.nodeType === 3 ? td.firstChild.textContent : "");
+  const num = (t) => Number(String(t).replace(/[^0-9]/g, "")) || 0;
+  const lifeTotal = num(actual(sumRow("Lifestyle").children[13]));
+  const grocTotal = num(actual(sumRow("Groceries").children[13]));
+  assert.ok(grocTotal, "(Groceries has money in it)");
+
+  $("#editCategories").click();
+  const groupEl = (name) => $$("#summaryBody .cat-group:not(.formula-group)").find((g) => g.querySelector(".cat-group-name").value === name);
+  [...groupEl("Lifestyle").querySelectorAll(":scope > .row button")].find((b) => b.textContent === "+ Formula category").click();
+  const row = () => groupEl("Lifestyle").querySelector(".fcat-row");
+  assert.ok(row(), "a formula category row in the group");
+  const name = row().querySelector("input");
+  name.value = "Food mirror"; fire(name, "input");
+  const cat = row().querySelector("select.term-cat");
+  assert.ok([...cat.querySelectorAll("optgroup")].some((o) => o.label === "Food"), "any group's categories");
+  cat.value = "groceries"; fire(cat, "change");
+  button("#summaryBody", "Save categories").click();
+  await settle();
+  const saved = outboxNow().categories.doc.groups.find((g) => g.id === "lifestyle").categories.find((c) => c.name === "Food mirror");
+  assert.deepEqual(saved.formula, [{ sign: 1, category: "groceries" }]);
+
+  // Summary: the same amounts as Groceries (actual, predicted, Last year), no links; counted in Lifestyle
+  const r = sumRow("Food mirror");
+  assert.ok(r.classList.contains("formula-cat"));
+  assert.equal(r.querySelector("td.label").title, "= Groceries");
+  assert.deepEqual(sumCells("Food mirror"), sumCells("Groceries"));
+  assert.equal(r.querySelector("td.link, td.label a"), null, "nothing to click through to");
+  assert.equal(num(actual(sumRow("Lifestyle").children[13])), lifeTotal + grocTotal, "its group's total includes it");
+  // editing predictions: no entry row of its own, its predicted line stays
+  $("#sumPred").click();
+  assert.equal($$('#summaryBody input[aria-label^="Food mirror"]').length, 0, "no entry boxes of its own");
+  assert.ok(sumRow("Food mirror").querySelector(".agg-pred"), "its predicted line stays");
+  $("#sumPred").click();
+
+  // not a place to put transactions
+  await go("#transactions");
+  assert.ok(![...$("#txns select.cell-select").options].some((o) => o.textContent === "Food mirror"), "no dropdown entry");
+  assert.ok(!$$("#filterCategory label").some((l) => l.textContent.includes("Food mirror")), "not in the category filter");
+
+  // clean up
+  await go("#summary");
+  $("#editCategories").click();
+  groupEl("Lifestyle").querySelector(".fcat-row button[title='Delete category']").click();
+  button("#summaryBody", "Save categories").click();
+  await settle();
+  assert.equal(sumRow("Food mirror"), undefined);
+});
+
 test("custom pages: a checkbox column per page in Edit categories; each page is a tab at the top right showing only its categories", async () => {
   await go("#summary");
   $("#sumYear").value = "2027"; fire($("#sumYear"), "change");
