@@ -458,13 +458,21 @@ function renderTable(body) {
   const happened = (m) => yms[m] <= nowYm; // months still ahead have no delta yet (their prediction still shows)
   const predAt = (c, m) => (c.id === UNCAT ? 0 : predMonths(c)[m] || 0);
   /**
-   * Delta math for a row. terms: [{ sign, dir, cs }] (dir: −1 for a money-in group, else 1). A regular row:
-   * predicted − spent (for money in: received − predicted) = dir × predicted − actual outflow. A formula row:
-   * its value minus its predicted value (above the prediction = better, e.g. Income − Spending).
+   * Delta math for a row, per category, + = better. terms: [{ sign, dir, cs }] (dir: −1 for a money-in group,
+   * else 1). In a spending group: predicted − spent. In a money-in group: received − predicted, where what a
+   * category "received" is its money in, or, for a category that's money out overall (e.g. work retirement
+   * contributions filed under Income), its money out: predictions are amounts either way. A formula row: its
+   * value minus its predicted value (above the prediction = better, e.g. Income − Spending), term by term.
    * month(m) → cents or null (nothing happened, nothing predicted); total = the months so far; avg = per month.
    */
+  const catIn = (c) => (allTime.get(c.id) || 0) <= 0; // money in overall (or no history yet)
   const deltaOf = (terms, formula) => {
-    const one = (t, c, A, P) => (formula ? t.sign * (t.dir * A - P) : t.dir * P - A);
+    const one = (t, c, A, P) => {
+      const good = t.dir < 0 ? (catIn(c) ? -A : A) - P : P - A;
+      // a formula's value − its prediction: a money-in term adds its gain, a spending term its overspend
+      // (so "Income − Spending" gains when you spend less)
+      return formula ? -t.dir * t.sign * good : good;
+    };
     const month = (m) => {
       let v = 0, any = false;
       for (const t of terms) for (const c of t.cs) {
@@ -475,13 +483,13 @@ function renderTable(body) {
       return any ? v : null;
     };
     const total = () => cols.filter(happened).reduce((a, m) => a + (month(m) || 0), 0);
-    const avg = () => terms.reduce((a, t) => {
-      const A = avgDiv ? Math.round(t.cs.reduce((x, c) => x + catArr(c.id).reduce((y, z) => y + z, 0), 0) / avgDiv) : 0;
-      const P = predAvg(t.cs.filter((c) => c.id !== UNCAT));
-      return a + (formula ? t.sign * (t.dir * A - P) : t.dir * P - A);
-    }, 0);
+    const avg = () => terms.reduce((a, t) => a + t.cs.reduce((x, c) => {
+      const A = avgDiv ? Math.round(catArr(c.id).reduce((y, z) => y + z, 0) / avgDiv) : 0;
+      return x + one(t, c, A, c.id === UNCAT ? 0 : predAvg([c]));
+    }, 0), 0);
     return { month, total, avg };
   };
+  const DELTA_MIN = 1000; // deltas under $10 aren't shown
   const deltaText = (v) => (v > 0 ? "+" : v < 0 ? "−" : "") + dollars(v);
   const deltaRows = []; // { d, months: [span×12], total: span, avg: span }
   const deltaSpan = (td) => { const sp = el("span", { class: "delta-main" }); td.prepend(sp); td.classList.remove("good", "neg"); td.classList.add("delta-cell"); return sp; };
@@ -524,6 +532,7 @@ function renderTable(body) {
       td.title = v ? `Predicted ${fmtMoney(v)} a month` : "";
     }
     const paintDelta = (sp, v, what) => {
+      if (v != null && Math.abs(v) < DELTA_MIN) v = null; // under $10 either way: nothing
       sp.textContent = v == null ? "" : deltaText(v);
       sp.className = `delta-main${v > 0 ? " good" : v < 0 ? " bad" : ""}`;
       sp.title = v == null ? "" : `${what}: ${v > 0 ? "better than predicted by" : v < 0 ? "worse than predicted by" : "as predicted"}${v ? ` ${fmtMoney(Math.abs(v))}` : ""}`;

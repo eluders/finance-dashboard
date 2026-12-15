@@ -984,13 +984,14 @@ test("Delta view: each amount becomes predicted − actual (green = better, red 
     if (!happened[m]) { assert.equal(sp.textContent, "", "no delta for a month still ahead"); return; }
     if (!before[m].actual && !before[m].pred) { assert.equal(sp.textContent, ""); return; }
     const d = before[m].pred - before[m].actual;
+    if (Math.abs(d) < 10) { assert.equal(sp.textContent, "", "under $10: nothing"); return; }
     assert.equal(num(sp.textContent), d, `month ${m}: predicted − spent`);
     assert.equal(sp.classList.contains("good"), d > 0);
     assert.equal(sp.classList.contains("bad"), d < 0);
     if (d > 0) assert.match(sp.textContent, /^\+\$/);
   });
   const totalD = before.reduce((a, x, m) => a + (happened[m] ? x.pred - x.actual : 0), 0);
-  assert.equal(num(sumRow("Groceries").children[13].querySelector(".delta-main").textContent), totalD, "Total: the months so far");
+  assert.equal(num(sumRow("Groceries").children[13].querySelector(".delta-main").textContent), Math.abs(totalD) < 10 ? 0 : totalD, "Total: the months so far");
   assert.ok(sumRow("Food").querySelector(".delta-main"), "group rows too");
   assert.ok(sumRow("Food").classList.contains("delta-row"));
 
@@ -1003,6 +1004,9 @@ test("Delta view: each amount becomes predicted − actual (green = better, red 
   await settle();
   assert.equal(cells("Groceries")[m0].querySelector(".delta-main").textContent, "+$100", "predicted $100 more than spent: green");
   assert.ok(cells("Groceries")[m0].querySelector(".delta-main").classList.contains("good"));
+  monthly.value = String(before[m0].actual / 1 + 5); fire(monthly, "change");
+  await settle();
+  assert.equal(cells("Groceries")[m0].querySelector(".delta-main").textContent, "", "off by only $5: nothing shown");
   const m1 = before.findIndex((x, m) => happened[m] && x.actual > 0);
   if (m1 >= 0) {
     monthly.value = "0"; fire(monthly, "change");
