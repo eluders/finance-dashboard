@@ -63,9 +63,11 @@ initCellSelect({
 const VIEW_KEY = "fd:summaryView";
 // Predicted amounts always show, small and gray under the actual ones. predict: the edit mode ("Edit
 // predictions"), with an entry row under each category; off by default, remembered in this browser.
+// delta: the Delta view: each amount is replaced by how it did against its prediction (green = spent less
+// or made more, red = spent more or made less), the predicted amount still under it.
 const view = (() => {
-  try { const v = JSON.parse(localStorage.getItem(VIEW_KEY) || "{}"); return { predict: v.predict === true }; }
-  catch (_) { return { predict: false }; }
+  try { const v = JSON.parse(localStorage.getItem(VIEW_KEY) || "{}"); return { predict: v.predict === true, delta: v.delta === true }; }
+  catch (_) { return { predict: false, delta: false }; }
 })();
 function setView(patch) {
   const anchor = Object.keys(patch).some((k) => patch[k] !== view[k]) ? summaryAnchor() : null;
@@ -93,6 +95,7 @@ function restoreSummaryAnchor(a) {
   window.scrollBy(0, row.getBoundingClientRect().top - head.getBoundingClientRect().bottom - a.off);
 }
 $("sumPred").onclick = () => setView({ predict: !view.predict });
+$("sumDelta").onclick = () => setView({ delta: !view.delta });
 
 
 // ---------- tabs ----------
@@ -388,6 +391,9 @@ function renderSummary() {
   $("sumPred").classList.toggle("on", view.predict);
   $("sumPred").setAttribute("aria-pressed", String(view.predict));
   $("sumPred").textContent = view.predict ? "Done editing predictions" : "Edit predictions";
+  $("sumDelta").hidden = editingCategories;
+  $("sumDelta").classList.toggle("on", view.delta);
+  $("sumDelta").setAttribute("aria-pressed", String(view.delta));
   $("sumAccount").hidden = editingCategories;
   $("editCategories").hidden = editingCategories;
   const body = $("summaryBody");
@@ -420,6 +426,7 @@ function renderTable(body) {
   const year = compact ? fyLabel(`${recent[2]}-01`) : $("sumYear").value;
   const acct = compact ? "" : $("sumAccount").value;
   const showPred = view.predict && !compact;
+  const showDelta = view.delta && !compact; // not on a custom page (no toolbar there)
   const { sums, months } = monthlyTotals(year, acct, recent);
   // the previous financial year's total per category, for the "Last year" column (actual only)
   const lastYear = String(+year - 1);
@@ -446,6 +453,38 @@ function renderTable(body) {
     const v = predMonths(c).filter((x) => x != null);
     return s + (v.length ? Math.round(v.reduce((a, b) => a + b, 0) / 12) : 0);
   }, 0);
+  // ---- the Delta view: actual vs predicted, as "how it went" (+ = spent less or made more) ----
+  const nowYm = (() => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`; })();
+  const happened = (m) => yms[m] <= nowYm; // months still ahead have no delta yet (their prediction still shows)
+  const predAt = (c, m) => (c.id === UNCAT ? 0 : predMonths(c)[m] || 0);
+  /**
+   * Delta math for a row. terms: [{ sign, dir, cs }] (dir: −1 for a money-in group, else 1). A regular row:
+   * predicted − spent (for money in: received − predicted) = dir × predicted − actual outflow. A formula row:
+   * its value minus its predicted value (above the prediction = better, e.g. Income − Spending).
+   * month(m) → cents or null (nothing happened, nothing predicted); total = the months so far; avg = per month.
+   */
+  const deltaOf = (terms, formula) => {
+    const one = (t, c, A, P) => (formula ? t.sign * (t.dir * A - P) : t.dir * P - A);
+    const month = (m) => {
+      let v = 0, any = false;
+      for (const t of terms) for (const c of t.cs) {
+        const A = catArr(c.id)[m], P = predAt(c, m);
+        if (A || P) any = true;
+        v += one(t, c, A, P);
+      }
+      return any ? v : null;
+    };
+    const total = () => cols.filter(happened).reduce((a, m) => a + (month(m) || 0), 0);
+    const avg = () => terms.reduce((a, t) => {
+      const A = avgDiv ? Math.round(t.cs.reduce((x, c) => x + catArr(c.id).reduce((y, z) => y + z, 0), 0) / avgDiv) : 0;
+      const P = predAvg(t.cs.filter((c) => c.id !== UNCAT));
+      return a + (formula ? t.sign * (t.dir * A - P) : t.dir * P - A);
+    }, 0);
+    return { month, total, avg };
+  };
+  const deltaText = (v) => (v > 0 ? "+" : v < 0 ? "−" : "") + dollars(v);
+  const deltaRows = []; // { d, months: [span×12], total: span, avg: span }
+  const deltaSpan = (td) => { const sp = el("span", { class: "delta-main" }); td.prepend(sp); td.classList.remove("good", "neg"); td.classList.add("delta-cell"); return sp; };
   const setTd = (td, cents, signed = false) => {
     td.textContent = !cents ? "" : signed ? signedDollars(cents) : dollars(cents);
     if (signed) td.classList.toggle("neg", cents < 0);
@@ -484,6 +523,16 @@ function renderTable(body) {
       setTd(td, v);
       td.title = v ? `Predicted ${fmtMoney(v)} a month` : "";
     }
+    const paintDelta = (sp, v, what) => {
+      sp.textContent = v == null ? "" : deltaText(v);
+      sp.className = `delta-main${v > 0 ? " good" : v < 0 ? " bad" : ""}`;
+      sp.title = v == null ? "" : `${what}: ${v > 0 ? "better than predicted by" : v < 0 ? "worse than predicted by" : "as predicted"}${v ? ` ${fmtMoney(Math.abs(v))}` : ""}`;
+    };
+    for (const r of deltaRows) {
+      r.months.forEach((sp, m) => paintDelta(sp, happened(m) ? r.d.month(m) : null, `${names[m]} ${yms[m].slice(0, 4)}`));
+      paintDelta(r.total, r.d.total(), "The year so far");
+      paintDelta(r.avg, avgDiv ? r.d.avg() : null, "Per month");
+    }
   };
   const commit = (next) => {
     if (JSON.stringify(next) === JSON.stringify(budget)) { refresh(); return; }
@@ -515,7 +564,7 @@ function renderTable(body) {
     archived ? el("span", { class: "archived-tag", title: `Archived from ${monthText(archived)}` }, "archived") : null);
   /** Adds the predicted sum under the actual amount in a group header cell. */
   const withPred = (td) => {
-    if (!td.textContent) td.prepend(el("span", { class: "agg-blank" })); // holds the actual line, so predicted sums all sit on line 2
+    if (!td.textContent && !td.querySelector(".delta-main")) td.prepend(el("span", { class: "agg-blank" })); // holds the actual line, so predicted sums all sit on line 2
     const p = el("div", { class: "pred agg-pred" });
     td.append(p);
     return p;
@@ -528,7 +577,7 @@ function renderTable(body) {
    * note: { key, name, note } for the note icon. formula: the formula's text (formula groups), whose
    *        amounts show their sign (−$X in red), predicted ones too.
    */
-  const line = (label, arr, { cls = "", category = null, offAt = () => false, strayAt = () => false, archived = null, aggTerms = null, note = null, formula = null, last = 0 } = {}) => {
+  const line = (label, arr, { cls = "", category = null, offAt = () => false, strayAt = () => false, archived = null, aggTerms = null, note = null, formula = null, last = 0, delta = null } = {}) => {
     const signed = !!formula;
     const total = arr.reduce((a, b) => a + b, 0);
     const monthTds = cols.map((m) => {
@@ -540,6 +589,12 @@ function renderTable(body) {
     });
     const totalTd = moneyCell(total, { class: "total", signed });
     const avgTd = moneyCell(avgDiv ? Math.round(total / avgDiv) : 0, { class: "avg", signed });
+    if (delta) {
+      // the Delta view: the delta takes the actual amount's place (it's still in the tooltip)
+      for (const td of [...monthTds, totalTd, avgTd]) { if (td.textContent) td.title = `Actual: ${td.title || td.textContent}`; td.textContent = ""; }
+      deltaRows.push({ d: delta, months: monthTds.map(deltaSpan), total: deltaSpan(totalTd), avg: deltaSpan(avgTd) });
+      cls += " delta-row";
+    }
     const agg = aggTerms ? { terms: aggTerms, signed, months: monthTds.map(withPred), total: withPred(totalTd), avg: withPred(avgTd) } : null;
     if (agg) cls += " has-agg";
     const tr = el("tr", { class: cls }, labelCell(label, category, archived, note, formula), monthTds, compact ? null : [totalTd, avgTd,
@@ -595,7 +650,7 @@ function renderTable(body) {
   // received; any other group counts as money spent. A refund month in a spending group still lowers
   // it, rather than flipping to a positive amount. Predictions are always entered as amounts, so they
   // need no flip.
-  const allTime = cats.groups.some(isFormula) ? allTimeTotals() : null;
+  const allTime = cats.groups.some(isFormula) || showDelta ? allTimeTotals() : null;
   const dirOf = (grp) => (grp.categories.reduce((a, c) => a + (allTime.get(c.id) || 0), 0) < 0 ? -1 : 1);
   cats.groups.forEach((g) => {
     const brk = g.sectionBreak && blocks.length ? " section-start" : "";
@@ -607,21 +662,22 @@ function renderTable(body) {
       const arr = terms.reduce((acc, t) => acc.map((v, m) => v + t.sign * t.dir * groupArr(t.cs)[m]), Array(12).fill(0));
       const last = terms.reduce((a, t) => a + t.sign * t.dir * lastTotal(t.cs.map((c) => c.id)), 0);
       const aggTerms = terms;
-      blocks.push(block([paint(line(g.name, arr, { cls: "group-row formula-row", aggTerms, note: compact ? null : { key: `g:${g.id}`, name: g.name, note: g.note }, formula: formulaText(g, cats), last }), g, "group", `g:${g.id}`)], brk));
+      blocks.push(block([paint(line(g.name, arr, { cls: "group-row formula-row", aggTerms, note: compact ? null : { key: `g:${g.id}`, name: g.name, note: g.note }, formula: formulaText(g, cats), last, delta: showDelta ? deltaOf(terms, true) : null }), g, "group", `g:${g.id}`)], brk));
       return;
     }
     const cs = g.categories.filter(visible);
     if (!cs.length && (page || g.categories.length)) return; // none on this page, or every category archived before this year
     const allOff = (m) => cs.length > 0 && cs.every((c) => off(c, m));
     const anyStray = (m) => cs.some((c) => off(c, m) && catArr(c.id)[m]);
-    const rows = [paint(line(g.name, sumArr(cs.map((c) => catArr(c.id))), { cls: "group-row", category: `g:${g.id}`, aggTerms: [{ sign: 1, cs }], offAt: allOff, strayAt: anyStray, last: lastTotal(cs.map((c) => c.id)) }), g, "group", `g:${g.id}`)];
+    const dir = showDelta ? dirOf(g) : 1; // a money-in group (e.g. Income): more than predicted is better
+    const rows = [paint(line(g.name, sumArr(cs.map((c) => catArr(c.id))), { cls: "group-row", category: `g:${g.id}`, aggTerms: [{ sign: 1, cs }], offAt: allOff, strayAt: anyStray, last: lastTotal(cs.map((c) => c.id)), delta: showDelta ? deltaOf([{ sign: 1, dir, cs }]) : null }), g, "group", `g:${g.id}`)];
     for (const c of cs) {
-      rows.push(paint(line(c.name, catArr(c.id), { cls: `cat-line${c.archivedFrom ? " archived-cat" : ""}`, category: c.id, offAt: (m) => off(c, m), strayAt: (m) => off(c, m), archived: c.archivedFrom || null, note: compact ? null : { key: c.id, name: c.name, note: c.note }, aggTerms: showPred ? null : [{ sign: 1, cs: [c] }], last: lastTotal([c.id]) }), g, "cat", c.id));
+      rows.push(paint(line(c.name, catArr(c.id), { cls: `cat-line${c.archivedFrom ? " archived-cat" : ""}`, category: c.id, offAt: (m) => off(c, m), strayAt: (m) => off(c, m), archived: c.archivedFrom || null, note: compact ? null : { key: c.id, name: c.name, note: c.note }, aggTerms: showPred ? null : [{ sign: 1, cs: [c] }], last: lastTotal([c.id]), delta: showDelta ? deltaOf([{ sign: 1, dir, cs: [c] }]) : null }), g, "cat", c.id));
       if (showPred) rows.push(paint(predCatLine(c), g, "cat"));
     }
     blocks.push(block(rows, brk));
   });
-  if (sums.has(UNCAT) && !page) blocks.push(block([line("Uncategorized", sums.get(UNCAT), { cls: "uncat-row", category: UNCAT, last: lastTotal([UNCAT]) })], " section-start"));
+  if (sums.has(UNCAT) && !page) blocks.push(block([line("Uncategorized", sums.get(UNCAT), { cls: "uncat-row", category: UNCAT, last: lastTotal([UNCAT]), delta: showDelta ? deltaOf([{ sign: 1, dir: 1, cs: [{ id: UNCAT }] }]) : null })], " section-start"));
 
   if (page && !blocks.length) blocks.push(el("div", { class: "card muted" }, `Nothing on ${page.name}'s page yet. In Edit categories, tick categories in the "${page.name}" column.`));
   body.append(el("div", { class: `sum-tables${compact ? " compact" : ""}` }, head, blocks));

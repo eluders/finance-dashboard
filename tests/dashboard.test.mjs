@@ -960,6 +960,64 @@ test("predicted amounts always show, small under the actual ones; Edit predictio
   assert.equal(JSON.parse(localStorage.getItem("fd:summaryView")).predict, false);
 });
 
+test("Delta view: each amount becomes predicted − actual (green = better, red = worse), the prediction still under it; groups and categories; remembered", async () => {
+  await go("#summary");
+  if ($("#sumPred").classList.contains("on")) $("#sumPred").click();
+  if ($("#sumDelta").classList.contains("on")) $("#sumDelta").click();
+  const num = (t) => (t ? Number(t.replace(/[^0-9]/g, "")) * (/^[−-]/.test(t.trim()) ? -1 : 1) : 0);
+  const MON = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  const now = new Date();
+  const nowYm = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
+  const happened = [...$$("#summaryBody .sum-head thead th")].slice(1, 13).map((th) => { const [mo, y] = th.title.split(" "); return `${y}-${String(MON.indexOf(mo) + 1).padStart(2, "0")}` <= nowYm; });
+  const cells = (name) => [...sumRow(name).children].slice(1, 13);
+  // before: actual on line 1, predicted on line 2
+  const before = cells("Groceries").map((td) => ({ actual: num(td.firstChild?.nodeType === 3 ? td.firstChild.textContent : ""), pred: num(td.querySelector(".agg-pred")?.textContent) }));
+  assert.ok(before.some((x, m) => happened[m] && (x.actual || x.pred)), "test data has a month that happened");
+
+  $("#sumDelta").click();
+  assert.ok($("#sumDelta").classList.contains("on"));
+  assert.equal(JSON.parse(localStorage.getItem("fd:summaryView")).delta, true, "remembered");
+  cells("Groceries").forEach((td, m) => {
+    const sp = td.querySelector(".delta-main");
+    assert.ok(sp, "a delta line in each month");
+    assert.equal(num(td.querySelector(".agg-pred")?.textContent), before[m].pred, "the prediction stays under it");
+    if (!happened[m]) { assert.equal(sp.textContent, "", "no delta for a month still ahead"); return; }
+    if (!before[m].actual && !before[m].pred) { assert.equal(sp.textContent, ""); return; }
+    const d = before[m].pred - before[m].actual;
+    assert.equal(num(sp.textContent), d, `month ${m}: predicted − spent`);
+    assert.equal(sp.classList.contains("good"), d > 0);
+    assert.equal(sp.classList.contains("bad"), d < 0);
+    if (d > 0) assert.match(sp.textContent, /^\+\$/);
+  });
+  const totalD = before.reduce((a, x, m) => a + (happened[m] ? x.pred - x.actual : 0), 0);
+  assert.equal(num(sumRow("Groceries").children[13].querySelector(".delta-main").textContent), totalD, "Total: the months so far");
+  assert.ok(sumRow("Food").querySelector(".delta-main"), "group rows too");
+  assert.ok(sumRow("Food").classList.contains("delta-row"));
+
+  // while editing predictions the deltas follow the entries
+  $("#sumPred").click();
+  const m0 = happened.findIndex(Boolean);
+  const monthly = $('#summaryBody input[aria-label="Groceries monthly prediction"]');
+  const was = monthly.value;
+  monthly.value = String(before[m0].actual / 1 + 100); fire(monthly, "change");
+  await settle();
+  assert.equal(cells("Groceries")[m0].querySelector(".delta-main").textContent, "+$100", "predicted $100 more than spent: green");
+  assert.ok(cells("Groceries")[m0].querySelector(".delta-main").classList.contains("good"));
+  const m1 = before.findIndex((x, m) => happened[m] && x.actual > 0);
+  if (m1 >= 0) {
+    monthly.value = "0"; fire(monthly, "change");
+    await settle();
+    assert.equal(num(cells("Groceries")[m1].querySelector(".delta-main").textContent), -before[m1].actual, "nothing predicted: all of it is over");
+    assert.ok(cells("Groceries")[m1].querySelector(".delta-main").classList.contains("bad"), "spent more than predicted: red");
+  }
+  monthly.value = was; fire(monthly, "change");
+  await settle();
+  $("#sumPred").click();
+  $("#sumDelta").click();
+  assert.equal(sumRow("Groceries").querySelector(".delta-main"), null, "off again: the actual amounts");
+  assert.equal(JSON.parse(localStorage.getItem("fd:summaryView")).delta, false);
+});
+
 test("Last year: the previous financial year's actual total at the far right, gray, no predictions", async () => {
   await go("#summary");
   $("#sumYear").value = "2027"; fire($("#sumYear"), "change");

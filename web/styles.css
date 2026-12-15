@@ -220,6 +220,11 @@ pre.ai-reply { background: #f6f7fa; padding: 8px 10px; border-radius: 6px; white
 .sum-tables .sum-block tr:first-child td:first-child { border-top-left-radius: 8px; }
 .sum-tables .sum-block tr:last-child td:first-child { border-bottom-left-radius: 8px; }
 .agg-pred { font-size: 11px; font-weight: 600; line-height: 1.2; }
+/* the Delta view: the delta in the actual amount's place (green = better than predicted, red = worse) */
+.delta-main { display: block; }
+.delta-main:empty::before { content: "\00a0"; }
+table.summary td .delta-main.good { color: var(--good); }
+table.summary td .delta-main.bad { color: var(--bad); }
 .agg-pred:empty::before, .agg-blank::before { content: "\00a0"; }
 tr.no-pred .agg-blank { display: none; }
 tr.no-pred .agg-pred { display: none; }
