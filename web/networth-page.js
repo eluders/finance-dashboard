@@ -1,30 +1,24 @@
-// The Net worth and Distribution tabs.
-//   Net worth: total, a stacked area chart of every line over time (each point = the last known value of
-//   every line on that day), and a table of lines → accounts with when each was fetched. Cash, home
-//   (value − debt), silver and bitcoin (quantity × live price) are entered here.
-//   Distribution: how today's net worth splits across the user's categories and the funds in each,
-//   the long-term target (sliders), what to sell / buy to move toward it, where each type is held, and
-//   every saved fund balance.
+// The Distribution tab: how today's net worth splits across the user's categories and the funds in each,
+// the targets, what to sell / buy to move toward them, a filter by login (each login's accounts, with their
+// links, whether they count, and the contributions category), and every saved fund balance.
+// (The Net worth tab, with its chart over time, was removed on 2026-12-14: the user found it redundant.)
 // Data: networth.json (edited here, saved through the outbox as a whole doc) + balances.json (from the
 // extension). See extension/src/lib/networth.js.
-import { el, fmtMoney, fmtDate } from "../extension/src/lib/ui.js";
+import { el, fmtDate } from "../extension/src/lib/ui.js";
 import { parseMoneyInput } from "../extension/src/lib/splits.js";
 import {
-  emptyNetworth, snapshotsByAccount, effectiveLines, lineValue, series, putDated, asOf, priceOn, ASSETS, qtyKey,
-  positions, balanceKey, cleanLink, accountLabel, defaultAlloc, upgradeAlloc, allocModel, rebalance, listPcts, fundHistory, FUND_NAMES,
+  emptyNetworth, snapshotsByAccount, effectiveLines, lineValue, putDated, asOf, priceOn, ASSETS, qtyKey,
+  positions, balanceKey, cleanLink, accountLabel, institutionName, defaultAlloc, upgradeAlloc, allocModel, linkPositions, fundKeys,
+  rebalance, listPcts, fundHistory, FUND_NAMES,
 } from "../extension/src/lib/networth.js";
-import { stackedAreaChart } from "./lib/stack-chart.js";
 
 let ctx = null;
 let nw = emptyNetworth();
 let snaps = new Map();
 let live = { XAG: null, XAU: null, BTC: null };
 let pricesAsked = false;
-const RANGE_KEY = "fd:nwRange";
-let range = (() => { try { return localStorage.getItem(RANGE_KEY) || "1y"; } catch (_) { return "1y"; } })();
 
-// categorical slots in fixed order (validated palette). With more than 8 lines, the 7 largest keep their
-// own band (colored in list order) and the rest fold into a gray "Other".
+// category colors, in order (validated palette); gray for Archived / Unlinked
 const SERIES_COLORS = ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a4ce2", "#ec4647"];
 const OTHER_COLOR = "#a3a8b3";
 const CONTRIBUTES = /^(401k|403b|457b|hsa)$/; // workplace accounts whose contributions get imported
@@ -44,7 +38,7 @@ function commit(next) {
   nw = next;
   ctx.queueOp({ type: "networth", doc: nw });
 }
-/** A copy to edit, with automatic lines saved as real ones (so renames/moves stick). */
+/** A copy to edit, with automatic lines saved as real ones. */
 function editable() {
   const next = structuredClone(nw);
   next.lines = lines().map(({ auto, ...l }) => l);
@@ -82,138 +76,45 @@ export function applyContribCategories(accountIds = Object.keys(nw.contrib)) {
   return items.length ? ctx.setTxCategories(items) : 0;
 }
 
-// ======================= Net worth =======================
-export function renderNetworth(body) {
-  body.innerHTML = "";
-  const rerender = () => renderNetworth(body);
-  ensurePrices(rerender);
-  const L = lines();
-  const d = today();
-  const vals = L.map((l) => lineValue(l, d, nw, snaps));
-  const total = vals.reduce((a, v) => a + (v.cents || 0), 0);
-  const ago = new Date(Date.parse(`${d}T00:00:00Z`) - 30 * 86400000).toISOString().slice(0, 10);
-  const totalAgo = L.reduce((a, l) => a + (lineValue(l, ago, nw, snaps).cents || 0), 0);
-  const known = vals.filter((v) => v.cents != null);
-  const oldest = known.map((v) => v.at).filter(Boolean).sort()[0];
+// ======================= Logins =======================
+// A login = an institution the extension reads (Wells Fargo, Ally, Fidelity, …). "other" = everything that
+// isn't read from an account: cash, home, metals, bitcoin, custom funds (and accounts of an unknown institution).
+const LOGIN_KEY = "fd:distLogin";
+let login = (() => { try { return localStorage.getItem(LOGIN_KEY) || "all"; } catch (_) { return "all"; } })();
+const KNOWN_LOGINS = ["wellsfargo", "ally", "fidelity", "guideline", "ascensus", "bofahsa"];
+const loginOf = (a) => (a && KNOWN_LOGINS.includes(a.institution) ? a.institution : "other");
+const loginName = (id) => (id === "other" ? "Other" : institutionName(id));
 
-  // headline
-  const change = totalAgo ? total - totalAgo : null;
-  body.append(el("div", { class: "card nw-hero" },
-    el("div", { class: "muted" }, "Net worth"),
-    el("div", { class: "nw-total" }, dollars(total)),
-    el("div", { class: "muted" },
-      change != null ? el("span", { class: change >= 0 ? "good" : "bad" }, `${change >= 0 ? "+" : "−"}${dollars(Math.abs(change)).replace("−", "")} (${((change / Math.abs(totalAgo)) * 100).toFixed(1)}%) in 30 days`) : "",
-      oldest ? ` · oldest value used: ${fmtDate(oldest)}` : known.length ? "" : "No values yet: save balances from the extension, or enter cash, home and quantities below.")));
-
-  // chart
-  const s = series(L, nw, snaps, d);
-  const start = { "3m": 92, "1y": 366, all: null }[range];
-  const from = start ? new Date(Date.parse(`${d}T00:00:00Z`) - start * 86400000).toISOString().slice(0, 10) : null;
-  let idx = s.dates.map((x, i) => i).filter((i) => !from || s.dates[i] >= from);
-  const before = s.dates.findLastIndex((x) => from && x < from);
-  if (before >= 0) idx = [before, ...idx]; // the value going into the range
-  const dates = idx.map((i) => (from && s.dates[i] < from ? from : s.dates[i]));
-  const shown = L.map((l, k) => ({ l, values: idx.map((i) => s.values[k][i]) })).filter((x) => x.values.some((v) => v != null));
-  const big = new Set([...shown].sort((a, b) => Math.abs(b.values.at(-1) ?? 0) - Math.abs(a.values.at(-1) ?? 0)).slice(0, shown.length > 8 ? 7 : 8).map((x) => x.l.id));
-  const chartSeries = shown.filter((x) => big.has(x.l.id)).map((x, k) => ({ name: x.l.name, color: SERIES_COLORS[k] || OTHER_COLOR, values: x.values }));
-  if (shown.length > big.size) {
-    const rest = shown.filter((x) => !big.has(x.l.id));
-    chartSeries.push({ name: `Other (${rest.map((x) => x.l.name).join(", ")})`, color: OTHER_COLOR, values: dates.map((_, i) => rest.reduce((a, x) => (x.values[i] == null ? a : (a ?? 0) + x.values[i]), null)) });
-  }
-  const rangeBtns = el("div", { class: "seg" }, [["3m", "3 months"], ["1y", "1 year"], ["all", "All"]].map(([k, t]) => {
-    const b = el("button", { class: `seg-btn${range === k ? " on" : ""}`, "aria-pressed": String(range === k) }, t);
-    b.onclick = () => { range = k; try { localStorage.setItem(RANGE_KEY, k); } catch (_) {} rerender(); };
-    return b;
-  }));
-  const chartCard = el("div", { class: "card" }, el("div", { class: "row", style: "justify-content:space-between" }, el("h2", { style: "margin:0" }, "Over time"), rangeBtns));
-  if (chartSeries.length && dates.length) chartCard.append(stackedAreaChart({ dates, series: chartSeries, label: "Net worth by line over time" }));
-  else chartCard.append(el("div", { class: "muted", style: "padding:20px 0" }, "Nothing to chart yet."));
-  body.append(chartCard);
-
-  body.append(linesTable(L, vals, rerender));
-}
-
-function linesTable(L, vals, rerender) {
+/**
+ * The accounts of one login, above the table: each with its balance and when it was fetched, a link to its
+ * page (🔗 adds / changes it; the name opens it), whether it counts, and for workplace accounts the category
+ * their contributions get on the Summary.
+ */
+function accountStrip(inst, rerender) {
   const accts = acctById();
   const d = today();
-  const accountLines = L.filter((l) => l.kind === "accounts");
-  const lineSelect = (accountId, current) => {
-    const s = el("select", { class: "nw-move", "aria-label": "Counts toward" },
-      accountLines.map((l) => el("option", { value: l.id }, l.name)),
-      el("option", { value: "__new" }, "+ Its own line"),
-      el("option", { value: "__off" }, "Not counted"));
-    s.value = current || "__off";
-    s.onchange = () => {
-      const next = editable();
-      for (const l of next.lines) if (l.accounts) l.accounts = l.accounts.filter((x) => x !== accountId);
-      next.lines = next.lines.filter((l) => l.kind !== "accounts" || l.accounts.length);
-      next.excluded = next.excluded.filter((x) => x !== accountId);
-      if (s.value === "__off") next.excluded.push(accountId);
-      else if (s.value === "__new") {
-        const a = accts.get(accountId);
-        const at = next.lines.findIndex((l) => l.kind === "home" || l.kind === "qty");
-        next.lines.splice(at < 0 ? next.lines.length : at, 0, { id: `line-${accountId}`, name: a ? accountLabel(a) : accountId, kind: "accounts", accounts: [accountId] });
-      } else next.lines.find((l) => l.id === s.value)?.accounts.push(accountId);
-      commit(next);
-      rerender();
-    };
-    return s;
-  };
-  const catSelect = (accountId) => {
-    const s = el("select", { class: "nw-contrib", "aria-label": "Category for contributions", title: "Contributions to this account count toward this category on the Summary" },
-      el("option", { value: "" }, "Contributions: no category"),
-      ctx.cats.groups.filter((g) => !g.formula).map((g) => el("optgroup", { label: g.name }, g.categories.filter((c) => !c.archivedFrom).map((c) => el("option", { value: c.id }, `Contributions → ${c.name}`)))));
-    s.value = nw.contrib[accountId] || "";
-    s.onchange = () => {
-      const prev = nw.contrib[accountId] || null;
-      const next = structuredClone(nw);
-      if (s.value) next.contrib[accountId] = s.value; else delete next.contrib[accountId];
-      commit(next);
-      // move the account's contributions that were in the old category (or none) to the new one
-      const items = ctx.txns.filter((t) => t.accountId === accountId && !t.splits?.length && (t.category || null) === prev).map((t) => ({ t, category: s.value || null }));
-      const n = items.length ? ctx.setTxCategories(items) : 0;
-      ctx.setStatus(n ? `${n} contribution${n === 1 ? "" : "s"} moved to ${s.value ? s.options[s.selectedIndex].textContent.replace("Contributions → ", "") : "Uncategorized"}.` : "", "good");
-    };
-    return s;
-  };
-  const move = (i, dir) => {
-    const next = editable();
-    const j = i + dir;
-    if (j < 0 || j >= next.lines.length) return;
-    [next.lines[i], next.lines[j]] = [next.lines[j], next.lines[i]];
-    commit(next);
-    rerender();
-  };
-  const moneyInput = (value, label, onSave) => {
-    const inp = el("input", { class: "nw-input", inputmode: "decimal", value: value != null ? (value / 100).toFixed(2) : "", placeholder: "0.00", "aria-label": label });
-    inp.onchange = () => {
-      const cents = parseMoneyInput(inp.value);
-      if (cents == null) { ctx.setStatus(`"${inp.value}" isn't an amount.`, "bad"); return; }
-      onSave(cents);
-    };
-    inp.onkeydown = (e) => { if (e.key === "Enter") inp.blur(); };
-    return inp;
-  };
-
-  /** An account's name cell: the name links to the account's page when you've added one; 🔗 adds / changes it. */
-  const acctCell = (id, extra = null) => {
+  const ids = ctx.accounts.filter((a) => loginOf(a) === inst && (snaps.has(a.id) || nw.excluded.includes(a.id))).map((a) => a.id);
+  if (!ids.length) return null;
+  const rows = ids.map((id) => {
     const a = accts.get(id);
-    const label = `${a ? accountLabel(a) : id}${a?.last4 ? ` …${a.last4}` : ""}`;
+    const sn = asOf(snaps.get(id), d);
+    const counted = !nw.excluded.includes(id);
+    const label = acctName(a);
     const url = nw.links?.[id] || null;
     const nameEl = url
-      ? el("a", { class: "nw-acct-name nw-acct-link", href: url, target: "_blank", rel: "noopener noreferrer", title: `Open ${url}` }, label)
-      : el("span", { class: "nw-acct-name" }, label);
-    const btn = el("button", { class: `icon nw-link-btn${url ? "" : " empty"}`, title: url ? "Change or remove this account's link" : "Add a link to this account's page", "aria-label": `Link for ${label}` }, "🔗");
+      ? el("a", { class: "acct-name acct-link", href: url, target: "_blank", rel: "noopener noreferrer", title: `Open ${url}` }, label)
+      : el("span", { class: "acct-name" }, label);
+    const btn = el("button", { class: `icon acct-link-btn${url ? "" : " empty"}`, title: url ? "Change or remove this account's link" : "Add a link to this account's page", "aria-label": `Link for ${label}` }, "🔗");
     btn.onclick = () => {
-      const inp = el("input", { class: "nw-input nw-link-input", value: url || "", placeholder: "https://… (empty removes it)", "aria-label": `Link for ${label}` });
+      const inp = el("input", { class: "nw-input link-input", value: url || "", placeholder: "https://… (empty removes it)", "aria-label": `Link for ${label}` });
       let done = false;
-      const finish = (save) => {
+      const finish = (keep) => {
         if (done) return;
         done = true;
         const raw = inp.value.trim();
         const link = raw ? cleanLink(raw) : null;
-        if (save && raw && !link) ctx.setStatus(`"${raw}" isn't a web address.`, "bad");
-        else if (save && link !== url) {
+        if (keep && raw && !link) ctx.setStatus(`"${raw}" isn't a web address.`, "bad");
+        else if (keep && link !== url) {
           const next = structuredClone(nw);
           next.links = { ...(next.links || {}) };
           if (link) next.links[id] = link; else delete next.links[id];
@@ -227,107 +128,45 @@ function linesTable(L, vals, rerender) {
       inp.focus();
       inp.select();
     };
-    return el("td", {}, nameEl, extra, btn);
-  };
-
-  const rows = [];
-  L.forEach((l, i) => {
-    const v = vals[i];
-    const name = el("input", { class: "nw-line-name", value: l.name, "aria-label": "Line name", title: "Rename this line" });
-    name.onchange = () => {
-      if (!name.value.trim()) { name.value = l.name; return; }
+    const box = el("input", { type: "checkbox", "aria-label": `Count ${label}` });
+    box.checked = counted;
+    box.onchange = () => {
       const next = editable();
-      next.lines[i].name = name.value.trim();
+      for (const l of next.lines) if (l.accounts) l.accounts = l.accounts.filter((x) => x !== id);
+      next.lines = next.lines.filter((l) => l.kind !== "accounts" || l.accounts.length);
+      next.excluded = next.excluded.filter((x) => x !== id);
+      if (!box.checked) next.excluded.push(id); // counted again: it's placed automatically (Wells Fargo accounts share one line)
       commit(next);
       rerender();
     };
-    const up = el("button", { class: "icon", title: "Move up (the chart stacks and colors lines in this order)", disabled: i === 0 }, "↑");
-    up.onclick = () => move(i, -1);
-    const down = el("button", { class: "icon", title: "Move down", disabled: i === L.length - 1 }, "↓");
-    down.onclick = () => move(i, 1);
-    let del = null;
-    if (l.kind === "manual" && l.id !== "cash") {
-      del = el("button", { class: "icon", title: "Delete this line and its values" }, "✕");
-      del.onclick = () => { const next = editable(); next.lines.splice(i, 1); delete next.manual[l.id]; commit(next); rerender(); };
-    }
-    rows.push(el("tr", { class: "nw-line" },
-      el("td", {}, name, l.auto ? el("span", { class: "muted nw-auto", title: "Made automatically from your accounts. Rename it or move an account to keep it." }, " auto") : null),
-      el("td", { class: "num nw-val" }, v.cents == null ? "—" : dollars(v.cents)),
-      el("td", { class: "muted" }, v.at ? fmtDate(v.at) : ""),
-      el("td", { class: "nw-ctl" }, up, down, del)));
-
-    if (l.kind === "accounts") {
-      for (const id of l.accounts) {
-        const a = accts.get(id);
-        const sn = asOf(snaps.get(id), d);
-        const hasTx = ctx.txns.some((t) => t.accountId === id);
-        rows.push(el("tr", { class: "nw-acct" },
-          acctCell(id, a?.type === "credit_card" ? el("span", { class: "muted" }, " (owed)") : null),
-          el("td", { class: "num" }, sn ? dollars(sn.balanceCents) : "—"),
-          el("td", { class: "muted", title: "When this balance was fetched" }, sn ? fmtDate(sn.date) : "never"),
-          el("td", { class: "nw-ctl" }, lineSelect(id, l.id), a && (CONTRIBUTES.test(a.type) || (hasTx && !/^(checking|savings|credit_card)$/.test(a.type))) ? catSelect(id) : null)));
-      }
-    } else if (l.kind === "manual") {
-      rows.push(el("tr", { class: "nw-acct" }, el("td", { class: "muted" }, "Amount (today)"),
-        el("td", { class: "num" }, moneyInput(v.cents, `${l.name} amount`, (cents) => { const next = structuredClone(nw); next.manual[l.id] = putDated(next.manual[l.id], { date: d, cents }); commit(next); rerender(); })),
-        el("td", {}), el("td", {})));
-    } else if (l.kind === "home") {
-      const h = asOf(nw.home, d);
-      const save = (patch) => { const next = structuredClone(nw); const cur = asOf(next.home, d) || { valueCents: 0, debtCents: 0 }; next.home = putDated(next.home, { date: d, valueCents: cur.valueCents, debtCents: cur.debtCents, ...patch }); commit(next); rerender(); };
-      rows.push(el("tr", { class: "nw-acct" }, el("td", { class: "muted" }, "Home value"), el("td", { class: "num" }, moneyInput(h?.valueCents ?? null, "Home value", (c) => save({ valueCents: c }))), el("td", {}), el("td", {})));
-      rows.push(el("tr", { class: "nw-acct" }, el("td", { class: "muted" }, "Mortgage and other debt on it"), el("td", { class: "num" }, moneyInput(h?.debtCents ?? null, "Home debt", (c) => save({ debtCents: c }))), el("td", { class: "muted" }, "equity = value − debt"), el("td", {})));
-    } else if (l.kind === "qty") {
-      const k = qtyKey(l);
-      const unit = l.asset ? ASSETS[l.asset].unit : "units";
-      const q = asOf(nw.qty[k], d);
-      const inp = el("input", { class: "nw-input", inputmode: "decimal", value: q ? String(q.qty) : "", placeholder: "0", "aria-label": `${l.asset ? ASSETS[l.asset].name : l.name} quantity` });
-      inp.onchange = () => {
-        const n = Number(inp.value.replace(/,/g, ""));
-        if (!(n >= 0)) { ctx.setStatus(`"${inp.value}" isn't a quantity.`, "bad"); return; }
+    const hasTx = ctx.txns.some((t) => t.accountId === id);
+    let cat = null;
+    if (a && (CONTRIBUTES.test(a.type) || (hasTx && !/^(checking|savings|credit_card|rewards)$/.test(a.type)))) {
+      cat = el("select", { class: "nw-contrib", "aria-label": `Category for ${label} contributions`, title: "Contributions to this account count toward this category on the Summary" },
+        el("option", { value: "" }, "Contributions: no category"),
+        ctx.cats.groups.filter((g) => !g.formula).map((g) => el("optgroup", { label: g.name }, g.categories.filter((c) => !c.archivedFrom).map((c) => el("option", { value: c.id }, `Contributions → ${c.name}`)))));
+      cat.value = nw.contrib[id] || "";
+      cat.onchange = () => {
+        const prev = nw.contrib[id] || null;
         const next = structuredClone(nw);
-        next.qty[k] = putDated(next.qty[k], { date: d, qty: n });
-        if (l.asset && live[l.asset] && n > 0) next.prices[k] = putDated(next.prices[k], { date: d, usd: live[l.asset].usd });
+        if (cat.value) next.contrib[id] = cat.value; else delete next.contrib[id];
         commit(next);
-        rerender();
+        // move the account's contributions that were in the old category (or none) to the new one
+        const items = ctx.txns.filter((t) => t.accountId === id && !t.splits?.length && (t.category || null) === prev).map((t) => ({ t, category: cat.value || null }));
+        const n = items.length ? ctx.setTxCategories(items) : 0;
+        ctx.setStatus(n ? `${n} contribution${n === 1 ? "" : "s"} moved to ${cat.value ? cat.options[cat.selectedIndex].textContent.replace("Contributions → ", "") : "Uncategorized"}.` : "", "good");
       };
-      inp.onkeydown = (e) => { if (e.key === "Enter") inp.blur(); };
-      const p = (l.asset && live[l.asset]?.usd) ?? priceOn(nw, k, d);
-      rows.push(el("tr", { class: "nw-acct" }, el("td", { class: "muted" }, `Quantity (${unit})`),
-        el("td", { class: "num" }, inp),
-        el("td", { class: "muted", title: l.asset ? "Spot price from api.gold-api.com" : "A price you enter (on the Distribution tab, in the fund's settings)" },
-          p != null ? `× ${usd(p)}/${unit}${l.asset ? (live[l.asset] ? " (live)" : " (last saved)") : " (entered)"}` : l.asset ? "price unavailable" : "no price entered yet"),
-        el("td", {})));
     }
+    return el("tr", { class: `acct-row${counted ? "" : " off"}`, "data-account": id },
+      el("td", {}, nameEl, a?.type === "credit_card" ? el("span", { class: "muted" }, " (owed)") : null, btn),
+      el("td", { class: "num" }, sn ? dollars(sn.balanceCents) : "—"),
+      el("td", { class: "muted", title: "When this balance was fetched" }, sn ? `fetched ${fmtDate(sn.date)}` : "never fetched"),
+      el("td", {}, el("label", { class: "inc" }, box, counted ? "Counted" : "Not counted")),
+      el("td", {}, cat));
   });
-
-  // excluded accounts can be brought back
-  const excluded = nw.excluded.filter((id) => accts.has(id));
-  if (excluded.length) {
-    rows.push(el("tr", { class: "nw-line nw-off" }, el("td", { colspan: 4 }, "Not counted")));
-    for (const id of excluded) {
-      const a = accts.get(id);
-      const sn = asOf(snaps.get(id), d);
-      rows.push(el("tr", { class: "nw-acct" }, acctCell(id),
-        el("td", { class: "num muted" }, sn ? dollars(sn.balanceCents) : "—"), el("td", { class: "muted" }, sn ? fmtDate(sn.date) : ""), el("td", { class: "nw-ctl" }, lineSelect(id, null))));
-    }
-  }
-  const addManual = el("button", { title: "A line you type in yourself, e.g. a car or a loan you're owed" }, "+ Manual line");
-  addManual.onclick = () => {
-    const next = editable();
-    let n = 1;
-    while (next.lines.some((l) => l.id === `manual-${n}`)) n++;
-    const at = next.lines.findIndex((l) => l.kind === "home" || l.kind === "qty");
-    next.lines.splice(at < 0 ? next.lines.length : at, 0, { id: `manual-${n}`, name: `Other ${n}`, kind: "manual" });
-    commit(next);
-    rerender();
-  };
-  return el("div", { class: "card" },
-    el("div", { class: "row", style: "justify-content:space-between" }, el("h2", { style: "margin:0" }, "Accounts"),
-      el("span", { class: "muted" }, "Each value is the latest one saved, whenever that was. Save balances from the extension to update them.")),
-    el("table", { class: "nw-table" },
-      el("thead", {}, el("tr", {}, el("th", {}, "Line"), el("th", { class: "num" }, "Value"), el("th", {}, "As of"), el("th", {}))),
-      el("tbody", {}, rows)),
-    el("div", { class: "row", style: "margin-top:10px" }, addManual));
+  return el("div", { class: "acct-strip" },
+    el("div", { class: "dist-kicker" }, `${loginName(inst)} accounts`),
+    el("table", { class: "acct-table" }, el("tbody", {}, rows)));
 }
 
 // ======================= Distribution =======================
@@ -336,9 +175,12 @@ function linesTable(L, vals, rerender) {
 // where its value comes from ("How it's valued"), its saved values, its category, and Archive; a fund you
 // enter yourself (cash, silver, bitcoin, "+ Custom fund") is edited there too, as a dollar amount or as a
 // quantity × a price (a live one, or one you enter). A fund's category is the one it's in: the grip at the
-// right end drags a row (a fund to another category, or into / out of Archived). There's no "Other": a held
-// fund in no category counts as archived. Archived funds count nowhere and are hidden unless "Show archived"
-// is on (they keep their history); the ones still holding money are shown in red.
+// right end drags a row (a fund to another category, or into / out of Archived). The funds are the user's
+// (nothing adds one by itself): a held position that's none of them is "Unlinked", shown in its own section
+// in red and counted nowhere, until it's linked to a fund (its settings), dragged into a category (a new
+// fund) or archived. Archived funds count nowhere and are hidden unless "Show archived" is on (they keep
+// their history); the ones still holding money are shown in red. The login buttons filter the funds to the
+// ones held at that login (with their full values and targets) and show that login's accounts.
 // Targets: two columns, Target % and Target $. Click either to type it; the other is worked out from it and
 // shown lighter (the one you typed is the target, mode "pct" | "usd"). A category's percent is of the
 // total, a fund's of its category's target. When a category's funds are more than 1% off 100, every fund
@@ -421,7 +263,11 @@ export function renderDistribution(body) {
     }
   }
   const alloc = upgradeAlloc(nw.alloc || defaultAlloc(nw, pos), pos, L);
-  const m = allocModel(alloc, pos);
+  const known = fundKeys(alloc);
+  /** The fund a holding key counts as: itself, or the fund it's linked to. */
+  const linked = (k) => { const to = alloc.links?.[k]; return to && to !== k && known.has(to) && !known.has(k) ? to : k; };
+  const lpos = linkPositions(pos, alloc);
+  const m = allocModel(alloc, lpos);
   const total = m.total;
   const pct = (c) => (total ? (c / total) * 100 : 0);
   const hist = fundHistory(snaps);
@@ -450,13 +296,23 @@ export function renderDistribution(body) {
     if (!info.has(key)) info.set(key, { key, symbol: null, name: null, cents: 0, pos: [] });
     return info.get(key);
   };
-  for (const p of pos) {
+  for (const p of lpos) {
     const f = infoOf(p.key);
     f.cents += p.cents;
     f.pos.push(p);
     if (p.src === "holding") { f.symbol ||= p.symbol; f.name ||= p.name; }
   }
-  for (const h of hist) for (const r of h.funds) if (r.key !== "BALANCE") { const f = infoOf(r.key); f.symbol ||= r.symbol; f.name ||= r.name; }
+  for (const h of hist) for (const r of h.funds) if (r.key !== "BALANCE") { for (const k of new Set([r.key, linked(r.key)])) { const f = infoOf(k); f.symbol ||= r.symbol; f.name ||= r.name; } }
+  // ---- logins: where each fund is held (today, or in its saved history); "other" = not from an account ----
+  const loginsOf = new Map();
+  const addLogin = (key, lg) => { if (!loginsOf.has(key)) loginsOf.set(key, new Set()); loginsOf.get(key).add(lg); };
+  for (const p of lpos) addLogin(p.key, p.accountId ? loginOf(accts.get(p.accountId)) : "other");
+  for (const h of hist) for (const r of h.funds) addLogin(linked(r.key === "BALANCE" ? balanceKey(h.accountId, L, accts) : r.key), loginOf(accts.get(h.accountId)));
+  // a login is offered while it holds a fund or has an account with a balance (even one that isn't counted)
+  const acctLogins = new Set(ctx.accounts.filter((x) => snaps.has(x.id) || nw.excluded.includes(x.id)).map(loginOf));
+  const present = [...KNOWN_LOGINS, "other"].filter((lg) => acctLogins.has(lg) || [...known, ...m.unlinked.map((x) => x.key)].some((k) => (loginsOf.get(k) || new Set(["other"])).has(lg)));
+  if (login !== "all" && !present.includes(login)) login = "all";
+  const shows = (key) => login === "all" || (loginsOf.get(key) || new Set(["other"])).has(login);
   /** { main, sub }: the ticker (or name) and a lighter description. */
   const labelOf = (key, own = true) => {
     const desc = own ? alloc.desc?.[key] : null;
@@ -472,7 +328,7 @@ export function renderDistribution(body) {
   /** A qty line's price today: live for a linked asset, else the last saved / entered one. */
   const priceNow = (l) => (l.asset && live[l.asset]?.usd) ?? priceOn(nw, qtyKey(l), d);
   const lineSub = (l) => {
-    if (!l) return "no longer on the Net worth tab";
+    if (!l) return "its line is gone";
     if (l.kind === "manual") return "you enter the amount";
     if (l.kind === "home") return "home value − debt";
     if (l.kind === "qty") {
@@ -620,10 +476,10 @@ export function renderDistribution(body) {
     const out = [];
     if (l?.kind === "manual") {
       const e = asOf(nw.manual[l.id], d);
-      out.push(`You enter the amount, here or on the Net worth tab${e ? ` (last entered ${fmtDate(e.date)})` : ""}. Each change is kept with its date.`);
+      out.push(`You enter the amount, above${e ? ` (last entered ${fmtDate(e.date)})` : ""}. Each change is kept with its date.`);
     } else if (l?.kind === "home") {
       const h = asOf(nw.home, d);
-      out.push(h ? `Home value ${dollars(h.valueCents)} − debt ${dollars(h.debtCents)} = ${dollars(h.valueCents - h.debtCents)}, entered ${fmtDate(h.date)} (here or on the Net worth tab).` : "Home value − debt: enter them below.");
+      out.push(h ? `Home value ${dollars(h.valueCents)} − debt ${dollars(h.debtCents)} = ${dollars(h.valueCents - h.debtCents)}, entered ${fmtDate(h.date)}.` : "Home value − debt: enter them above.");
     } else if (l?.kind === "qty") {
       const k = qtyKey(l);
       const q = asOf(nw.qty[k], d);
@@ -645,9 +501,10 @@ export function renderDistribution(body) {
       const a = accts.get(p.accountId);
       const where = a ? acctName(a) : p.accountId;
       const page = INST_PAGE[a?.institution] || "the account's page";
-      if (p.src === "holding") out.push(`${where}: ${dollars(p.cents)}, read by the extension from ${page}; saved ${fmtDate(p.date)}.`);
+      const via = p.from ? ` (saved as ${labelOf(p.from, false).main}, linked to this fund)` : "";
+      if (p.src === "holding") out.push(`${where}: ${dollars(p.cents)}, read by the extension from ${page}${via}; saved ${fmtDate(p.date)}.`);
       else if (p.src === "uninvested") out.push(`${where}: ${dollars(p.cents)} = the account's balance minus its funds (cash not in a fund); saved ${fmtDate(p.date)}.`);
-      else if (p.src === "balance") out.push(`${where}: the account's balance, ${dollars(p.cents)}, read by the extension from ${page}; saved ${fmtDate(p.date)}.${a?.type === "credit_card" ? " A card's balance is owed, so it counts as negative." : a?.type === "rewards" && key !== `ACCOUNT:${p.accountId}` ? " Rewards count as cash in the checking account on their net worth line." : ""}`);
+      else if (p.src === "balance") out.push(`${where}: the account's balance, ${dollars(p.cents)}, read by the extension from ${page}; saved ${fmtDate(p.date)}.${a?.type === "credit_card" ? " A card's balance is owed, so it counts as negative." : a?.type === "rewards" && key !== `ACCOUNT:${p.accountId}` ? " Rewards count as cash in the checking account they're with." : ""}${via}`);
     }
     if (!out.length) {
       const seen = savedValues(key)[0];
@@ -669,13 +526,54 @@ export function renderDistribution(body) {
       for (const h of hist) {
         const a = accts.get(h.accountId);
         for (const r of h.funds) {
-          const k = r.key === "BALANCE" ? balanceKey(h.accountId, L, accts) : r.key;
+          const k = linked(r.key === "BALANCE" ? balanceKey(h.accountId, L, accts) : r.key);
           if (k !== key) continue;
           for (const [dt, c] of Object.entries(r.values)) out.push({ date: dt, where: a ? acctName(a) : h.accountId, cents: c });
         }
       }
     }
     return out.sort((x, y) => (x.date < y.date ? 1 : x.date > y.date ? -1 : 0));
+  };
+
+  /** Funds to link an unlinked holding to: every fund, by category, then the archived ones. */
+  const fundChoices = () => [
+    ...alloc.groups.filter((g) => g.funds.length).map((g) => el("optgroup", { label: g.name }, g.funds.map((f) => el("option", { value: f.key }, labelOf(f.key).main)))),
+    (alloc.archived || []).length ? el("optgroup", { label: "Archived" }, alloc.archived.map((x) => el("option", { value: x.key }, labelOf(x.key).main))) : null,
+  ];
+  /** An unlinked holding's settings: link it to one of your funds, add it as a new fund, or archive it. */
+  const unlinkedPanel = (key, attrs) => {
+    const lb = labelOf(key);
+    const to = el("select", { "aria-label": `Link ${lb.main} to` }, el("option", { value: "" }, "Link to one of your funds…"), fundChoices());
+    to.onchange = () => { if (!to.value) return; openRow = null; save((a) => { a.links = { ...(a.links || {}), [key]: to.value }; }); };
+    const add = el("select", { "aria-label": `Add ${lb.main} to a category` }, el("option", { value: "" }, "Add as a new fund in…"), alloc.groups.map((g) => el("option", { value: g.id }, g.name)));
+    add.onchange = () => { if (!add.value) return; save((a) => moveFund(a, key, { g: add.value, end: true })); };
+    const arch = el("button", { title: "Keep it as an archived fund: hidden, counted nowhere, its history kept" }, "Archive");
+    arch.onclick = () => { openRow = null; save((a) => archiveFund(a, key)); };
+    const saved = savedValues(key);
+    return settingsRow(`f:${key}`, attrs, OTHER_COLOR,
+      el("div", { class: "set-line" }, el("span", { class: "set-label" }, "Unlinked"),
+        el("span", { class: "f-title" }, el("span", { class: "f-main" }, lb.main), lb.sub ? el("span", { class: "f-sub" }, lb.sub) : null), el("span", { class: "spacer" }), arch),
+      el("div", { class: "muted set-note" }, "A balance the extension saved that isn't one of your funds, so it isn't counted. Link it to the fund it is (e.g. the same fund under another name), or add it as a new fund."),
+      el("div", { class: "set-line" }, to, add),
+      section("How it's valued", el("ul", { class: "how" }, howValued(key).map((t) => el("li", {}, t)))),
+      saved.length ? section(`Saved values (${saved.length})`, el("table", { class: "mini-hist" }, el("tbody", {}, saved.slice(0, 8).map((v) =>
+        el("tr", {}, el("td", {}, fmtDate(v.date)), el("td", { class: "muted" }, v.where), el("td", { class: "num" }, dollars(v.cents))))))) : null);
+  };
+  /** Deletes a fund: out of every category, Archived and links. A fund you enter yourself loses its line too. */
+  const deleteFund = (key) => {
+    const l = lineOf(key);
+    openRow = null;
+    saveLines((a, next) => {
+      for (const g of a.groups) g.funds = g.funds.filter((f) => f.key !== key);
+      a.archived = (a.archived || []).filter((x) => x.key !== key);
+      if (a.links) a.links = Object.fromEntries(Object.entries(a.links).filter(([, v]) => v !== key));
+      if (a.desc) delete a.desc[key];
+      if (l) {
+        next.lines = next.lines.filter((x) => x.id !== l.id);
+        delete next.manual[l.id];
+        if (!l.asset) { delete next.qty[l.id]; delete next.prices[l.id]; }
+      }
+    });
   };
 
   /** A fund's settings. where: { gid } (in a category) or "archived". */
@@ -695,7 +593,8 @@ export function renderDistribution(body) {
     };
     const head = el("div", { class: "set-line" }, el("span", { class: "set-label" }, "Fund"),
       el("span", { class: "f-title" }, el("span", { class: "f-main" }, lb.main), lb.sub ? el("span", { class: "f-sub" }, lb.sub) : null),
-      el("span", { class: "spacer" }), archive);
+      el("span", { class: "spacer" }), archive,
+      delButton(`f:${key}`, "fund", () => deleteFund(key)));
     const ident = el("div", { class: "set-line" });
     if (l && l.kind !== "home") {
       ident.append(el("span", { class: "set-label" }, "Name"),
@@ -786,8 +685,16 @@ export function renderDistribution(body) {
         el("span", { class: "set-label" }, "Debt on it"), el("span", { class: "money-in" }, "$", moneyBox(h?.debtCents ?? null, "Home debt", (c) => put({ debtCents: c }))));
     }
     const saved = savedValues(key);
+    // holdings you linked to this fund (saved under another name): each can be unlinked
+    const linksHere = Object.entries(alloc.links || {}).filter(([k, v]) => v === key && k !== key);
+    const linkedSec = linksHere.length ? section("Linked to this fund", el("ul", { class: "how" }, linksHere.map(([k]) => {
+      const b = el("button", { class: "link-btn", title: "It shows under Unlinked again" }, "Unlink");
+      b.onclick = () => save((a) => { delete a.links[k]; });
+      const lbk = labelOf(k, false);
+      return el("li", {}, `${lbk.main}${lbk.sub ? ` (${lbk.sub})` : ""} `, b);
+    }))) : null;
     return settingsRow(`f:${key}`, attrs, color, head, ident.childNodes.length ? ident : null, ...[entry].flat(),
-      section("How it's valued", el("ul", { class: "how" }, howValued(key).map((t) => el("li", {}, t)))),
+      section("How it's valued", el("ul", { class: "how" }, howValued(key).map((t) => el("li", {}, t)))), linkedSec,
       saved.length ? section(`Saved values (${saved.length})`, el("table", { class: "mini-hist" }, el("tbody", {}, saved.slice(0, 8).map((v) =>
         el("tr", {}, el("td", {}, fmtDate(v.date)), el("td", { class: "muted" }, v.where), el("td", { class: "num" }, dollars(v.cents))))))) : null);
   };
@@ -796,6 +703,7 @@ export function renderDistribution(body) {
   m.groups.forEach((x, gi) => {
     const g = x.g;
     const color = SERIES_COLORS[gi % SERIES_COLORS.length];
+    if (login !== "all" && !x.funds.some((y) => shows(y.f.key))) return; // nothing of this login here
     rows.push(mainRow(`g:${g.id}`, { class: `dist-class${x.on ? "" : " off"}`, "data-g": g.id, style: `--c:${color}` }, [
       hit(`g:${g.id}`, g.name, el("span", { class: "dot" }), el("span", { class: "cat-name", title: g.name }, g.name),
         g.funds.length ? null : el("span", { class: "muted hint" }, "no funds yet: drag some here")),
@@ -805,7 +713,7 @@ export function renderDistribution(body) {
       (moveCells[`g:${g.id}`] = el("td", { class: "num move-cell", title: "Net for this category" })),
       grip("g", g.id, g.name)]));
     if (openRow === `g:${g.id}`) {
-      const addFund = el("button", { title: "A fund you enter yourself: a dollar amount, or a quantity × a price (it also counts on the Net worth tab)" }, "+ Custom fund");
+      const addFund = el("button", { title: "A fund you enter yourself: a dollar amount, or a quantity × a price" }, "+ Custom fund");
       addFund.onclick = () => {
         let n = 1;
         while (L.some((l) => l.id === `manual-${n}`)) n++;
@@ -829,6 +737,7 @@ export function renderDistribution(body) {
     const fundNote = x.funds.some((y) => y.on) && off100(fp.sum) ? { pct: fp.sum, cents: x.funds.reduce((a, y) => a + y.target, 0) } : null;
     x.funds.forEach((y, fi) => {
       const f = y.f;
+      if (!shows(f.key)) return;
       const lb = labelOf(f.key);
       const held = info.get(f.key)?.pos.length;
       rows.push(mainRow(`f:${f.key}`, { class: `dist-sub${y.on ? "" : " off"}${y.value || y.target ? "" : " empty"}`, "data-g": g.id, style: `--c:${color}` }, [
@@ -842,15 +751,35 @@ export function renderDistribution(body) {
     });
   });
 
-  // ---- Archived (only when shown): explicitly archived funds and held funds in no category ----
+  // ---- Unlinked: held positions that are none of your funds (always shown: they need you) ----
+  const unl = m.unlinked.filter((x) => shows(x.key));
+  if (unl.length) {
+    const sum = unl.reduce((a, x) => a + x.value, 0);
+    rows.push(el("tr", { class: "dist-class unlinked-head", "data-row": "unlinked", "data-unlinked": "1", style: `--c:${OTHER_COLOR}` },
+      el("td", { class: "c-name" }, el("div", { class: "nm" }, el("span", { class: "dot" }), el("span", { class: "cat-name" }, "Unlinked"),
+        el("span", { class: "muted hint", title: "Balances the extension saved that aren't one of your funds. Click one to link it to a fund, or drag it into a category to add it." }, "not counted"))),
+      el("td", { class: "num" }, el("span", { class: "stray-bal", title: "Held, but not counted until linked" }, dollars(sum))), el("td", {}), el("td", { class: "c-tgtp" }), el("td", {}), el("td", {}), el("td", {})));
+    for (const x of unl) {
+      const lb = labelOf(x.key);
+      rows.push(mainRow(`f:${x.key}`, { class: "dist-sub unlinked", "data-unlinked": "1", style: `--c:${OTHER_COLOR}` }, [
+        hit(`f:${x.key}`, lb.main, ...nameCell(x.key)),
+        el("td", { class: "num hit" }, el("span", { class: "stray-bal", title: "Held, but not counted until linked" }, dollars(x.value))),
+        el("td", { class: "num hit" }, ""),
+        el("td", { class: "c-tgtp" }), el("td", {}), el("td", {}), grip("f", x.key, lb.main)]));
+      if (openRow === `f:${x.key}`) rows.push(unlinkedPanel(x.key, { "data-unlinked": "1" }));
+    }
+  }
+
+  // ---- Archived (only when shown) ----
   if (showArchived) {
     rows.push(el("tr", { class: "dist-class archived-head", "data-row": "archived", "data-archived": "1", style: `--c:${OTHER_COLOR}` },
       el("td", { class: "c-name" }, el("div", { class: "nm" }, el("span", { class: "dot" }), el("span", { class: "cat-name" }, "Archived"), el("span", { class: "muted hint" }, m.archived.length ? "not counted anywhere · drag a fund here to archive it" : "nothing archived · drag a fund here to archive it"))),
       el("td", { class: "num" }, ""), el("td", {}), el("td", { class: "c-tgtp" }), el("td", {}), el("td", {}), el("td", {})));
     for (const x of m.archived) {
+      if (!shows(x.key)) continue;
       const lb = labelOf(x.key);
       rows.push(mainRow(`f:${x.key}`, { class: "dist-sub archived", "data-archived": "1", style: `--c:${OTHER_COLOR}` }, [
-        hit(`f:${x.key}`, lb.main, ...nameCell(x.key, x.implicit ? el("span", { class: "muted hint" }, "new: in no category") : null)),
+        hit(`f:${x.key}`, lb.main, ...nameCell(x.key)),
         el("td", { class: "num hit" }, x.value ? el("span", { class: "stray-bal", title: "Still holds money, but archived funds aren't counted" }, dollars(x.value)) : "—"),
         el("td", { class: "num hit" }, ""),
         el("td", { class: "c-tgtp" }), el("td", {}), el("td", {}), grip("f", x.key, lb.main)]));
@@ -902,20 +831,28 @@ export function renderDistribution(body) {
 
   const nArch = m.archived.length;
   const stray = m.archived.filter((x) => x.value);
-  const archBtn = nArch || showArchived ? el("button", { class: "link-btn" }, showArchived ? "Hide archived" : `Show archived (${nArch})`) : null;
+  const archBtn = el("button", { class: "link-btn", title: "Archived funds: hidden and counted nowhere (drag a fund into Archived to archive it)" }, showArchived ? "Hide archived" : `Show archived (${nArch})`);
   const strayNote = stray.length ? el("span", { class: "stray-note", title: stray.map((x) => `${labelOf(x.key).main}: ${dollars(x.value)}`).join("\n") },
     `${stray.length} archived fund${stray.length === 1 ? " holds" : "s hold"} ${dollars(stray.reduce((a, x) => a + x.value, 0))} that isn't counted`) : null;
-  if (archBtn) archBtn.onclick = () => { showArchived = !showArchived; try { localStorage.setItem(ARCH_KEY, showArchived ? "1" : "0"); } catch (_) {} rerender(); };
+  archBtn.onclick = () => { showArchived = !showArchived; try { localStorage.setItem(ARCH_KEY, showArchived ? "1" : "0"); } catch (_) {} rerender(); };
+
+  const loginBtns = present.length > 1 || login !== "all" ? el("div", { class: "seg login-seg", role: "group", "aria-label": "Filter by login" }, ["all", ...present].map((lg) => {
+    const b = el("button", { class: `seg-btn${login === lg ? " on" : ""}`, "aria-pressed": String(login === lg), "data-login": lg, title: lg === "all" ? "Every fund" : lg === "other" ? "Funds not read from an account: cash, home, metals, bitcoin, custom funds" : `Funds held at ${loginName(lg)}, with their full values and targets` }, lg === "all" ? "All" : loginName(lg));
+    b.onclick = () => { login = lg; openRow = null; try { localStorage.setItem(LOGIN_KEY, lg); } catch (_) {} rerender(); };
+    return b;
+  })) : null;
+  const strip = login !== "all" && login !== "other" ? accountStrip(login, rerender) : null;
 
   body.append(el("div", { class: "card dist-card" },
     el("div", { class: "dist-top" },
       el("div", {}, el("div", { class: "dist-kicker" }, "Distributed"), el("div", { class: "nw-total" }, dollars(total))),
       el("div", { class: "move-box" }, el("span", { class: "dist-kicker" }, "Total to move"), el("span", { class: "money-in" }, "$", amt), moveNote),
       el("div", { class: "row top-btns" }, addCat)),
+    loginBtns, strip,
     table,
     el("div", { class: "row dist-foot" }, el("span", { class: "muted dist-help" }, "Click a row for its settings (Esc closes) · click a target % or $ to change it · drag ⠿ to move a row"), el("span", { class: "spacer" }), strayNote, archBtn)));
 
-  body.append(fundHistoryCard(accts, labelOf, new Map(m.archived.map((x) => [x.key, x.value]))));
+  body.append(fundHistoryCard(accts, labelOf, linked, new Map(m.archived.map((x) => [x.key, x.value])), new Set(m.unlinked.map((x) => x.key))));
   if (focusAfter) {
     const f = body.querySelector(`[data-focus="${focusAfter.replace(/["\\]/g, "\\$&")}"]`);
     focusAfter = null;
@@ -939,6 +876,7 @@ function wireDrag(tbody, save) {
     const r = tr.getBoundingClientRect();
     const upper = e.clientY < r.top + r.height / 2;
     const inArchived = !!tr.dataset.archived;
+    if (tr.dataset.unlinked) return null; // nothing is dropped into Unlinked
     if (dragging.kind === "g") {
       const gid = tr.dataset.g;
       if (inArchived || !gid || gid === dragging.id) return null;
@@ -964,7 +902,7 @@ function wireDrag(tbody, save) {
     if (!h || !tr.draggable) return;
     const s = h.dataset.drag;
     const i = s.indexOf(":");
-    dragging = { kind: s.slice(0, i), id: s.slice(i + 1), from: tr.dataset.archived ? "archived" : null };
+    dragging = { kind: s.slice(0, i), id: s.slice(i + 1), from: tr.dataset.archived ? "archived" : tr.dataset.unlinked ? "unlinked" : null };
     if (e.dataTransfer) { e.dataTransfer.effectAllowed = "move"; try { e.dataTransfer.setData("text/plain", dragging.id); } catch (_) {} }
     tr.classList.add("dragging");
   });
@@ -1002,14 +940,16 @@ function wireDrag(tbody, save) {
  * Every saved balance of every fund, newest first (collapsed until opened): per account (what the extension
  * saved), then the funds you enter (cash, home, silver, bitcoin, …). Archived funds only with "Show archived";
  * an archived fund's latest balance is red when it isn't zero (it still holds money that isn't counted).
- * archived: Map fund key → today's value.
+ * archived: Map fund key → today's value; unlinked: keys of held positions that are none of the funds (red too).
+ * Rows are per holding as saved, labeled as the fund they're linked to; with a login picked, only its accounts.
  */
-function fundHistoryCard(accts, labelOf, archived) {
+function fundHistoryCard(accts, labelOf, linked, archived, unlinked) {
   const MAX = 12;
   const sections = []; // { title, dates, rows: [{ key, values }] }
   const name = (h) => (h.a ? accountLabel(h.a) : h.accountId);
   for (const h of fundHistory(snaps).map((x) => ({ ...x, a: accts.get(x.accountId) })).sort((x, y) => name(x).localeCompare(name(y)))) {
-    sections.push({ title: h.a ? acctName(h.a) : h.accountId, dates: h.dates.slice(0, MAX), rows: h.funds.map((r) => ({ key: r.key === "BALANCE" ? `ACCOUNT:${h.accountId}` : r.key, values: r.values })) });
+    if (login !== "all" && loginOf(h.a) !== login) continue;
+    sections.push({ title: h.a ? acctName(h.a) : h.accountId, dates: h.dates.slice(0, MAX), rows: h.funds.map((r) => ({ key: linked(r.key === "BALANCE" ? `ACCOUNT:${h.accountId}` : r.key), values: r.values })) });
   }
   // the funds you enter: one section, dates = when anything about them changed
   const d = today();
@@ -1024,7 +964,7 @@ function fundHistoryCard(accts, labelOf, archived) {
     if (l.kind === "qty") [...(nw.qty[qtyKey(l)] || []), ...(nw.prices[qtyKey(l)] || [])].forEach((e) => { if (e.date <= d) put(e.date); });
     if (Object.keys(values).length) ownRows.push({ key: `LINE:${l.id}`, values });
   }
-  if (ownRows.length) {
+  if (ownRows.length && (login === "all" || login === "other")) {
     const dates = [...ownDates].sort().reverse().slice(0, MAX);
     // a value that didn't change on a date (another fund did) carries forward, so fill each row from its latest one
     for (const r of ownRows) { const ks = Object.keys(r.values).sort(); for (const dt of dates) if (r.values[dt] == null) { const prev = ks.filter((k) => k <= dt).at(-1); if (prev) r.values[dt] = r.values[prev]; } }
@@ -1042,11 +982,11 @@ function fundHistoryCard(accts, labelOf, archived) {
       nFunds++;
       const lb = labelOf(r.key);
       rows.push(el("tr", { class: archived.has(r.key) ? "fh-archived" : null },
-        el("td", { class: "fh-fund" }, el("span", { class: "f-main" }, lb.main), lb.sub ? el("span", { class: "f-sub" }, lb.sub) : null, archived.has(r.key) ? el("span", { class: "muted hint" }, "archived") : null),
+        el("td", { class: "fh-fund" }, el("span", { class: "f-main" }, lb.main), lb.sub ? el("span", { class: "f-sub" }, lb.sub) : null, archived.has(r.key) ? el("span", { class: "muted hint" }, "archived") : unlinked.has(r.key) ? el("span", { class: "muted hint" }, "unlinked") : null),
         Array.from({ length: width }, (_, i) => {
           const v = s.dates[i] ? r.values[s.dates[i]] : null;
-          const stray = i === 0 && v && archived.get(r.key);
-          return el("td", { class: "num" }, v != null ? (stray ? el("span", { class: "stray-bal", title: "Archived, but still holds money that isn't counted" }, dollars(v)) : dollars(v)) : "");
+          const stray = i === 0 && v && (archived.get(r.key) || unlinked.has(r.key));
+          return el("td", { class: "num" }, v != null ? (stray ? el("span", { class: "stray-bal", title: unlinked.has(r.key) ? "Unlinked: not one of your funds, so it isn't counted" : "Archived, but still holds money that isn't counted" }, dollars(v)) : dollars(v)) : "");
         })));
     }
   }

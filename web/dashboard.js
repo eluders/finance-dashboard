@@ -13,7 +13,7 @@ import { MODELS } from "./lib/ai.js";
 import { initCellSelect, isSelected, isCopied, render as renderSelection } from "./cell-select.js";
 import { initAi, renderAiPanel, renderLogs, isPanelOpen, openPanel, review, toggleProposal } from "./ai-panel.js";
 import { catPicker, pickerIds, describeSelection, UNCAT } from "./cat-picker.js";
-import { initNetworth, setNetworthData, renderNetworth, renderDistribution, applyContribCategories } from "./networth-page.js";
+import { initNetworth, setNetworthData, renderDistribution, applyContribCategories } from "./networth-page.js";
 import { emptyNetworth, normalizeNetworth } from "../extension/src/lib/networth.js";
 
 const $ = (id) => document.getElementById(id);
@@ -44,7 +44,7 @@ initAi({
   onReviewChange: () => { if (tab === "transactions") renderTransactions(); else if (tab === "logs") renderLogs(); },
 });
 
-// ---------- Net worth + Distribution tabs (see networth-page.js) ----------
+// ---------- Distribution tab (see networth-page.js) ----------
 initNetworth({
   call, setStatus, queueOp: (op) => queueOp(op),
   setTxCategories: (items) => setTxCategories(items),
@@ -96,7 +96,7 @@ $("sumPred").onclick = () => setView({ predict: !view.predict });
 
 
 // ---------- tabs ----------
-const TABS = ["summary", "transactions", "networth", "distribution", "logs", "settings"];
+const TABS = ["summary", "transactions", "distribution", "logs", "settings"];
 let tab = null;
 let pageId = null; // a custom page (#page/<id>): the Summary, showing only that page's categories
 let editingCategories = false;
@@ -107,7 +107,8 @@ function showTab(name) {
   if (name.startsWith("page/")) {
     page = decodeURIComponent(name.slice(5));
     if (loaded && !(cats.pages || []).some((p) => p.id === page)) { name = "summary"; page = null; } // deleted page
-  } else if (!TABS.includes(name)) name = "summary";
+  } else if (name === "networth") name = "distribution"; // the Net worth tab was removed (2026-12-14)
+  else if (!TABS.includes(name)) name = "summary";
   pageId = page;
   tab = page ? "summary" : name; // a page is the Summary section, filtered
   document.body.dataset.tab = tab; // the AI panel only shows on Transactions
@@ -133,7 +134,6 @@ function renderTab() {
   else if (tab === "transactions") renderTransactions();
   else if (tab === "settings") renderSettings();
   else if (tab === "logs") renderLogs();
-  else if (tab === "networth") { if (loaded) renderNetworth($("networthBody")); }
   else if (tab === "distribution") { if (loaded) renderDistribution($("distributionBody")); }
 }
 window.addEventListener("hashchange", () => showTab(location.hash.slice(1)));

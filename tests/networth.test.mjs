@@ -3,9 +3,9 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import { runExtractor } from "./helpers/run-extractor.mjs";
 import {
-  emptyNetworth, normalizeNetworth, validateNetworth, snapshotsByAccount, effectiveLines, lineValue, series,
+  emptyNetworth, normalizeNetworth, validateNetworth, snapshotsByAccount, effectiveLines, lineValue,
   putDated, positions, guessSubclass, defaultAlloc, upgradeAlloc, allocModel, validateAlloc, fitPcts, pushPct, insertPct, removePct,
-  levelTargets, listPcts, rebalance, fundHistory, qtyKey, balanceKey,
+  levelTargets, listPcts, rebalance, fundHistory, qtyKey, balanceKey, holdingKey, linkPositions, fundKeys,
 } from "../extension/src/lib/networth.js";
 
 const fixture = (name) => fs.readFileSync(new URL(`./fixtures/${name}`, import.meta.url), "utf8");
@@ -162,17 +162,28 @@ test("gold: added once after Silver, in Commodities; not again once it's been ad
   assert.equal(gone.alloc.groups[1].funds.length, 1);
 });
 
-test("series: one point per change date; long daily histories thin out to weekly", () => {
-  const nw = emptyNetworth();
-  nw.qty.BTC = [{ date: "2025-01-01", qty: 1 }];
-  const d0 = Date.parse("2025-01-01T00:00:00Z");
-  nw.prices.BTC = Array.from({ length: 400 }, (_, i) => ({ date: new Date(d0 + i * 86400000).toISOString().slice(0, 10), usd: 50000 + i }));
-  const L = effectiveLines(nw, [], new Map());
-  const s = series(L, nw, new Map(), "2026-02-04");
-  assert.ok(s.dates.length < 70 && s.dates.length > 50, `weekly: ${s.dates.length}`);
-  assert.equal(s.dates.at(-1), "2026-02-04", "ends today");
-  const btc = s.values[L.findIndex((l) => l.id === "bitcoin")];
-  assert.equal(btc.at(-1), Math.round((50000 + 399) * 100));
+test("fund keys: a ticker without the page's notes; noted keys saved earlier merge into the plain fund; links", () => {
+  assert.equal(holdingKey({ symbol: "FXAIX Not Priced Today", name: "FIDELITY 500 INDEX FUND" }), "FXAIX");
+  assert.equal(holdingKey({ symbol: "spaxx" }), "SPAXX");
+  assert.equal(holdingKey({ symbol: null, name: "Vanguard Diversified Equity Inv" }), "VANGUARD DIVERSIFIED EQUITY INV", "no symbol: the whole name");
+  const f = (key, pct = 0) => ({ key, mode: "pct", pct, usd: null });
+  const doc = { ...emptyNetworth(), alloc: { v: 2, desc: { "FSMDX NOT PRICED TODAY": "mid cap" }, archived: [], groups: [{ id: "us", name: "US", mode: "pct", pct: 100, usd: null, funds: [f("FXAIX", 60), f("FXAIX NOT PRICED TODAY"), f("FSMDX NOT PRICED TODAY", 40), f("VANGUARD DIVERSIFIED EQUITY INV")] }] } };
+  const n = normalizeNetworth(doc);
+  assert.deepEqual(n.alloc.groups[0].funds.map((x) => [x.key, x.pct]), [["FXAIX", 60], ["FSMDX", 40], ["VANGUARD DIVERSIFIED EQUITY INV", 0]], "the twin is dropped, a lone noted key becomes plain, names stay");
+  assert.deepEqual(n.alloc.desc, { FSMDX: "mid cap" });
+  assert.equal(normalizeNetworth(n).alloc, n.alloc, "nothing to fix: the same object");
+  // links: a holding saved under another key counts as the fund it's linked to
+  const alloc = { v: 2, archived: [{ key: "OLD", group: null }], desc: {}, links: { "500 INDEX": "FXAIX", GONE: "NOPE" }, groups: [{ id: "us", name: "US", mode: "pct", pct: 100, usd: null, funds: [f("FXAIX", 100)] }] };
+  validateAlloc(alloc);
+  assert.deepEqual([...fundKeys(alloc)], ["FXAIX", "OLD"]);
+  const pos = [{ key: "500 INDEX", cents: 100 }, { key: "FXAIX", cents: 50 }, { key: "GONE", cents: 7 }];
+  const lp = linkPositions(pos, alloc);
+  assert.deepEqual(lp.map((p) => [p.key, p.from || null]), [["FXAIX", "500 INDEX"], ["FXAIX", null], ["GONE", null]], "a link to a fund you don't have does nothing");
+  const m = allocModel(alloc, lp);
+  assert.equal(m.groups[0].funds[0].value, 150);
+  assert.deepEqual(m.unlinked, [{ key: "GONE", value: 7 }]);
+  assert.throws(() => validateAlloc({ ...alloc, links: { FXAIX: "OLD" } }), /is a fund itself/);
+  assert.throws(() => validateAlloc({ ...alloc, links: { X: 5 } }), /has no fund/);
 });
 
 test("distribution: positions (unknown funds unclassified, bank balances = cash, home equity is a fund); the starting setup", () => {
@@ -210,13 +221,15 @@ test("distribution: positions (unknown funds unclassified, bank balances = cash,
   assert.equal(upgradeAlloc(a, pos, L), a, "v2 stays as it is");
 
   const m = allocModel(a, pos);
-  assert.deepEqual(m.archived, [{ key: "ZZZZ", group: null, value: 250000, implicit: true }], "a held fund in no category counts as archived (there's no Other)");
+  assert.deepEqual(m.archived, [], "nothing archived");
+  assert.deepEqual(m.unlinked, [{ key: "ZZZZ", value: 250000 }], "a held fund that's none of your funds is unlinked (never added by itself)");
   assert.equal(m.total, 500000 + 700000 + 50000, "home left out; ZZZZ not counted");
   assert.equal(m.groups.find((x) => x.g.id === "realestate").value, 0);
-  // archived on purpose: the same, but not "implicit"
+  // archived: one of your funds, still counted nowhere
   const m2 = allocModel({ ...a, archived: [{ key: "ZZZZ", group: "us" }] }, pos);
   assert.equal(m2.total, 500000 + 700000 + 50000);
-  assert.deepEqual(m2.archived, [{ key: "ZZZZ", group: "us", value: 250000, implicit: false }]);
+  assert.deepEqual(m2.archived, [{ key: "ZZZZ", group: "us", value: 250000 }]);
+  assert.deepEqual(m2.unlinked, []);
   // per-type targets kept from an earlier version
   const b = defaultAlloc({ ...nw, subTargets: { cash: 20, bonds: 0, us_total: 30, us_sp500: 30, intl_total: 20 }, subTargetDollars: { bonds: 500000 } }, pos);
   assert.deepEqual(b.groups.map((g) => g.pct), [20, 60, 20, 0, 0]);
@@ -262,7 +275,8 @@ test("targets: a category's percent of the total, a fund's of its category, or a
   assert.equal(Math.round(cats.pcts[0] * 100) / 100, 9.09, "a fixed amount counts as the percent it comes to");
   assert.equal(Math.round(cats.sum * 100) / 100, 109.09, "so the categories add up to more than 100");
   assert.deepEqual(listPcts(a.groups[2].funds, r.target, [false, true]), { pcts: [null, 100], sum: 100 }, "off funds don't count");
-  assert.deepEqual(m.archived.map((x) => [x.key, x.value, x.implicit]), [["OLD", 5000, false], ["ODD", 100000, true]]);
+  assert.deepEqual(m.archived.map((x) => [x.key, x.value]), [["OLD", 5000]]);
+  assert.deepEqual(m.unlinked, [{ key: "ODD", value: 100000 }]);
   assert.deepEqual(levelTargets([{ mode: "usd", usd: 900 }, { mode: "pct", pct: 50 }], 600), [900, 300], "nothing is rescaled");
 
   const values = { cash: 300000, us: 600000, intl: 100000, reit: 0, __other: 100000 };

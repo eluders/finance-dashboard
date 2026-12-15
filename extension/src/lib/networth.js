@@ -88,11 +88,36 @@ export function normalizeNetworth(doc) {
   out.home = Array.isArray(doc.home) ? doc.home : [];
   out.alloc = doc.alloc && Array.isArray(doc.alloc.groups) ? doc.alloc : null;
   out.seeded = Array.isArray(doc.seeded) ? doc.seeded : [];
+  if (out.alloc?.v === 2) out.alloc = canonAlloc(out.alloc);
   // the Wells Fargo line's old default name becomes the new one (a name the user typed is kept)
   if (out.lines.some((l) => l.id === "auto-wf-checking" && l.name === OLD_WF_LINE_NAME)) {
     out.lines = out.lines.map((l) => (l.id === "auto-wf-checking" && l.name === OLD_WF_LINE_NAME ? { ...l, name: WF_LINE_NAME } : l));
   }
   seedGold(out);
+  return out;
+}
+
+/**
+ * Fund keys saved with a page's note in them ("FXAIX NOT PRICED TODAY") become the plain key; when that fund
+ * is already there, the duplicate is dropped (it never held anything the plain one doesn't).
+ */
+function canonAlloc(a) {
+  const keys = [...a.groups.flatMap((g) => g.funds.map((f) => f.key)), ...(a.archived || []).map((x) => x.key)];
+  const noted = (k) => canonFundKey(k) !== k;
+  if (!keys.some(noted) && !Object.keys(a.links || {}).some(noted) && !Object.values(a.links || {}).some(noted) && !Object.keys(a.desc || {}).some(noted)) return a;
+  const out = structuredClone(a);
+  const taken = new Set(keys.filter((k) => !noted(k)));
+  const fix = (x) => {
+    if (!noted(x.key)) return x;
+    const key = canonFundKey(x.key);
+    if (taken.has(key)) return null;
+    taken.add(key);
+    return { ...x, key };
+  };
+  for (const g of out.groups) g.funds = g.funds.map(fix).filter(Boolean);
+  out.archived = (out.archived || []).map(fix).filter(Boolean);
+  if (out.links) out.links = Object.fromEntries(Object.entries(out.links).map(([k, v]) => [canonFundKey(k), canonFundKey(v)]).filter(([k, v]) => k !== v));
+  if (out.desc) out.desc = Object.fromEntries(Object.entries(out.desc).map(([k, v]) => [canonFundKey(k), v]));
   return out;
 }
 
@@ -250,37 +275,6 @@ export function lineValue(line, date, nw, snaps) {
   return { cents: null, at: null };
 }
 
-/** Every date something changed for these lines (snapshots, manual values, quantities, prices), plus `today`. */
-export function eventDates(lines, nw, snaps, today) {
-  const d = new Set([today]);
-  for (const l of lines) {
-    if (l.kind === "accounts") for (const id of l.accounts) for (const s of snaps.get(id) || []) d.add(s.date);
-    if (l.kind === "manual") for (const e of nw.manual[l.id] || []) d.add(e.date);
-    if (l.kind === "home") for (const e of nw.home) d.add(e.date);
-    if (l.kind === "qty") { for (const e of nw.qty[qtyKey(l)] || []) d.add(e.date); for (const e of nw.prices[qtyKey(l)] || []) d.add(e.date); }
-  }
-  return [...d].filter((x) => x <= today).sort();
-}
-
-/**
- * The chart's data: dates and, per line, its value on each date (last known value carried forward;
- * null before its first value). Long histories are thinned to one point a week (the last of each
- * week) so daily price wiggles don't turn into a forest of points.
- */
-export function series(lines, nw, snaps, today) {
-  let dates = eventDates(lines, nw, snaps, today);
-  if (dates.length > 120) {
-    const keep = new Map();
-    for (const d of dates) keep.set(weekOf(d), d);
-    dates = [...keep.values()];
-  }
-  return { dates, values: lines.map((l) => dates.map((d) => lineValue(l, d, nw, snaps).cents)) };
-}
-function weekOf(date) {
-  const t = Date.parse(`${date}T00:00:00Z`) / 86400000;
-  return Math.floor((t + 3) / 7); // weeks starting Monday
-}
-
 // ---------- distribution ----------
 export const CLASSES = [
   { id: "cash", name: "Cash & bonds" },
@@ -358,8 +352,13 @@ export const FUND_NAMES = {
   VGSLX: "Vanguard Real Estate Index", VNQ: "Vanguard Real Estate ETF", FSRNX: "Fidelity Real Estate Index",
 };
 
-/** Key of a holding for class choices: its ticker, else its name. */
-export const holdingKey = (h) => String(h.symbol || h.name || "?").trim().toUpperCase();
+/**
+ * Key of a holding (the fund it is, before links): its ticker, else its name. A ticker never has a space, so
+ * only the first word of the symbol counts: pages put notes next to it (Fidelity: "FXAIX Not Priced Today").
+ */
+export const holdingKey = (h) => (h.symbol ? String(h.symbol).trim().split(/\s+/)[0] : String(h.name || "?").trim()).toUpperCase();
+/** A saved fund key with a page's note in it (from before holdingKey dropped them) → the plain key. */
+export const canonFundKey = (k) => (typeof k === "string" ? k.replace(/\s+NOT PRICED TODAY$/i, "") : k);
 export function guessSubclass(h) {
   const t = BY_TICKER.get(String(h.symbol || "").toUpperCase());
   if (t) return t;
@@ -422,16 +421,20 @@ export function positions(lines, nw, snaps, today, accounts = null) {
 
 // ---------- allocation (the Distribution tab) ----------
 // nw.alloc (v2): categories hold funds directly.
-//   { v: 2, groups: [Category], archived: [{ key, group }], desc: { <fund key>: text } }
+//   { v: 2, groups: [Category], archived: [{ key, group }], desc: { <fund key>: text }, links: { <holding key>: <fund key> } }
 //   Category: { id, name, mode: "pct" | "usd", pct, usd, funds: [Fund] }
 //   Fund:     { key, mode, pct, usd, off?: true }     off = left out of every total
 // A target is a percent or a fixed dollar amount (usd, in cents), whichever the user typed last (`mode`); the
 // other is shown as worked out from it. A category's percent is of the total; a fund's percent is of its
 // category's target. Each list's percents (fixed amounts counted as the percent they come to) should add up
 // to 100; the page flags a list that doesn't (listPcts) and nothing rescales it.
-// Archived funds are in no category and count nowhere; `group` is where they were (for unarchiving). A held
-// fund that's in no category (e.g. one the extension just found) counts as archived too (there's no "Other";
-// the user dropped it). `otherOff` in older docs is ignored.
+// The funds are the user's: the ones in categories plus the archived ones. Nothing adds a fund by itself (the
+// user asked for that: Claude changes only how extracted balances link to funds, i.e. holdingKey / links).
+// A position links to a fund when its key is that fund's key, or through `links` (the user linked it). A held
+// position that links to no fund is "unlinked": shown apart, counted nowhere, until the user links it to a
+// fund, adds it as a new fund, or archives it.
+// Archived funds are in no category and count nowhere; `group` is where they were (for unarchiving).
+// `otherOff` in older docs is ignored.
 // desc: the user's own description of a fund (else the extracted name, else FUND_NAMES).
 // Before v2, categories held "types", each a list of fund keys (upgradeAlloc converts); before any edit
 // alloc is null and defaultAlloc builds a v1 one from the built-in classes.
@@ -515,17 +518,27 @@ export function fundValues(pos) {
   return cents;
 }
 
+/** Every fund the user has: in a category or archived. */
+export const fundKeys = (alloc) => new Set([...alloc.groups.flatMap((g) => g.funds.map((f) => f.key)), ...(alloc.archived || []).map((x) => x.key)]);
+
+/** Positions with their fund: a position whose key is linked (alloc.links) to one of the funds takes its key; `from` keeps its own. */
+export function linkPositions(pos, alloc) {
+  const known = fundKeys(alloc);
+  const links = alloc.links || {};
+  return pos.map((p) => { const to = links[p.key]; return to && to !== p.key && known.has(to) && !known.has(p.key) ? { ...p, key: to, from: p.key } : p; });
+}
+
 /**
- * Today's allocation against the targets (alloc v2). pos: positions(). Returns
- * { total, groups: [{ g, value, target, on, funds: [{ f, value, target, on }] }], archived: [{ key, group, value, implicit }] }.
+ * Today's allocation against the targets (alloc v2). pos: linkPositions(positions()). Returns
+ * { total, groups: [{ g, value, target, on, funds: [{ f, value, target, on }] }], archived: [{ key, group, value }], unlinked: [{ key, value }] }.
  * Funds that are off don't count anywhere (their `value` is still reported, for display). A category's `on`:
- * one of its funds counts (its target is there either way). archived: the archived funds, then held funds in no
- * category (implicit: true), largest first; none of them count.
+ * one of its funds counts (its target is there either way). archived: the archived funds; unlinked: held
+ * positions that are none of the funds, largest first. Neither counts.
  */
 export function allocModel(alloc, pos) {
   const cents = fundValues(pos);
   const arch = new Map((alloc.archived || []).map((x) => [x.key, x]));
-  const placed = new Set(alloc.groups.flatMap((g) => g.funds.map((f) => f.key)));
+  const placed = fundKeys(alloc);
   const groups = alloc.groups.map((g) => {
     const funds = g.funds.filter((f) => !arch.has(f.key)).map((f) => ({ f, value: cents.get(f.key) || 0, on: !f.off }));
     return { g, funds, value: funds.reduce((a, x) => a + (x.on ? x.value : 0), 0), on: funds.some((x) => x.on) };
@@ -537,11 +550,9 @@ export function allocModel(alloc, pos) {
     const ft = levelTargets(x.funds.map((y) => y.f), x.target, x.funds.map((y) => y.on));
     x.funds.forEach((y, j) => { y.target = ft[j]; });
   });
-  const archived = [
-    ...(alloc.archived || []).map((x) => ({ ...x, value: cents.get(x.key) || 0, implicit: false })),
-    ...[...cents.keys()].filter((k) => !placed.has(k) && !arch.has(k)).sort((a, b) => cents.get(b) - cents.get(a)).map((key) => ({ key, group: null, value: cents.get(key), implicit: true })),
-  ];
-  return { total, groups, archived };
+  const archived = (alloc.archived || []).map((x) => ({ ...x, value: cents.get(x.key) || 0 }));
+  const unlinked = [...cents.keys()].filter((k) => !placed.has(k) && cents.get(k)).sort((a, b) => cents.get(b) - cents.get(a)).map((key) => ({ key, value: cents.get(key) }));
+  return { total, groups, archived, unlinked };
 }
 
 /** Splits `total` cents across keys in proportion to weights, rounding so the parts add up exactly. */
@@ -643,6 +654,13 @@ export function validateAlloc(a) {
       for (const f of g.funds) { once(f.key); mode(f, `Fund "${f.key}"`); }
     }
     for (const x of a.archived || []) once(x.key);
+    if (a.links != null) {
+      if (typeof a.links !== "object" || Array.isArray(a.links)) throw new Error("Bad fund links.");
+      for (const [k, v] of Object.entries(a.links)) {
+        if (typeof v !== "string" || !v) throw new Error(`The link for "${k}" has no fund.`);
+        if (keys.has(k)) throw new Error(`"${k}" is a fund itself, so it can't be linked to another.`);
+      }
+    }
     return a;
   }
   const ids = { category: new Set(), type: new Set() }, funds = new Set(); // a category and a type may share an id

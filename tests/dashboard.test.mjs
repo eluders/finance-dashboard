@@ -1133,7 +1133,7 @@ test("custom pages: a checkbox column per page in Edit categories; each page is 
   assert.equal(window.location.hash, "#summary", "a deleted page falls back to the Summary");
 });
 
-test("Net worth: lines from saved balances, manual cash + silver × live price, chart, fetched dates; contributions get their category", async () => {
+test("Distribution: cash / home / quantities in the fund settings; filter by login with that login's accounts (link, counted, contributions); no Net worth tab", async () => {
   localStorage.setItem("fd:settings", JSON.stringify({ ghOwner: "me", ghRepo: "finance-data", ghBranch: "main", ghToken: "t" })); // an earlier test forgets the token
   await store.saveSnapshots({ institution: "fidelity", snapshots: [{ account: { name: "ROTH IRA", last4: "3333", type: "ira_roth" }, balanceCents: 1000000, holdings: [{ symbol: "FXAIX", name: "FIDELITY 500 INDEX FUND", valueCents: 800000 }, { symbol: "ZZZZ", name: "Mystery fund", valueCents: 200000 }] }] });
   await store.commitImport({ accountId: "guideline-401k-acme-401-k", newAccount: { id: "guideline-401k-acme-401-k", institution: "guideline", type: "401k", name: "Acme 401(k)", last4: null, key: "acme-401-k" }, updates: [], removeIds: [], meta: {},
@@ -1141,64 +1141,98 @@ test("Net worth: lines from saved balances, manual cash + silver × live price, 
   await store.saveSnapshots({ institution: "guideline", snapshots: [{ account: { name: "Acme 401(k)", last4: null, key: "acme-401-k", type: "401k" }, balanceCents: 500000, holdings: [{ symbol: "VTSAX", name: "VTSAX", valueCents: 500000 }] }] });
   $("#reload").click();
   await settle();
+  assert.ok(!$('.tabs a[data-tab="networth"]'), "no Net worth tab");
   await go("#networth");
-  assert.ok($('.tabs a[data-tab="networth"]').classList.contains("active"));
-  const lineNames = $$("#networthBody tr.nw-line .nw-line-name").map((i) => i.value);
-  assert.ok(lineNames.includes("Fidelity ROTH IRA") && lineNames.includes("Guideline Acme 401(k)"), lineNames.join(" | "));
-  assert.ok($$("#networthBody tr.nw-acct").some((r) => /Fidelity ROTH IRA …3333/.test(r.textContent) && /\$10,000/.test(r.textContent)), "account rows show balance");
-  assert.ok($("#networthBody .stack-chart svg .sc-band"), "stacked chart drawn");
+  assert.equal(location.hash, "#distribution", "its old address opens Distribution");
+  assert.ok($('.tabs a[data-tab="distribution"]').classList.contains("active"));
+  const fundRow = (name) => $$("#distributionBody tr.dist-sub").find((r) => r.querySelector(".f-main")?.textContent === name);
+  const settingsOf = (name) => $(`#distributionBody td.hit[aria-label="${name} settings"]`);
+  const doc = () => outboxNow().networth.doc;
 
-  const cash = $('#networthBody input[aria-label="Cash amount"]');
+  // what used to be typed on the Net worth tab is in each fund's settings
+  settingsOf("Cash").click();
+  const cash = $('#distributionBody input[aria-label="Cash amount"]');
   cash.value = "2,500"; fire(cash, "change");
-  const qty = $('#networthBody input[aria-label="Silver quantity"]');
+  await settle();
+  assert.equal(doc().manual.cash.at(-1).cents, 250000);
+  settingsOf("Silver").click();
+  const qty = $('#distributionBody input[aria-label="Silver quantity"]');
   qty.value = "10"; fire(qty, "change");
   await settle();
-  const doc = outboxNow().networth.doc;
-  assert.equal(doc.manual.cash.at(-1).cents, 250000);
-  assert.equal(doc.qty.XAG.at(-1).qty, 10);
-  assert.equal(doc.prices.XAG.at(-1).usd, 40, "today's live price is kept for history");
-  const silverRow = $$("#networthBody tr.nw-line").find((r) => r.querySelector(".nw-line-name").value === "Silver");
-  assert.match(silverRow.textContent, /\$400/, "10 oz × $40");
-
-  // contributions: pick a category for the 401(k) → its contributions move there
-  const contrib = $$("#networthBody tr.nw-acct").find((r) => /Acme 401\(k\)/.test(r.querySelector(".nw-acct-name")?.textContent))?.querySelector("select.nw-contrib");
-  assert.ok(contrib, "retirement accounts get a contributions category");
-  const catId = [...contrib.options].map((o) => o.value).find(Boolean);
-  contrib.value = catId; fire(contrib, "change");
+  assert.equal(doc().qty.XAG.at(-1).qty, 10);
+  assert.equal(doc().prices.XAG.at(-1).usd, 40, "today's live price is kept for history");
+  assert.equal(fundRow("Silver").querySelector("td.num").textContent, "$400", "10 oz × $40");
+  settingsOf("Home equity").click();
+  const hv = $('#distributionBody input[aria-label="Home value"]'), hd = $('#distributionBody input[aria-label="Home debt"]');
+  hv.value = "400,000"; fire(hv, "change");
   await settle();
-  assert.equal(outboxNow().networth.doc.contrib["guideline-401k-acme-401-k"], catId, JSON.stringify(outboxNow().networth.doc.contrib) + JSON.stringify((await store.listAccounts()).map((a) => a.id)));
-  assert.ok(Object.values(outboxNow().tx).some((e) => e.accountId === "guideline-401k-acme-401-k" && e.state.category === catId), "the contribution moved to it");
-
-  // rename an automatic line: it becomes a saved line
-  const nameIn = $$("#networthBody .nw-line-name").find((i) => i.value === "Fidelity ROTH IRA");
-  nameIn.value = "My Roth"; fire(nameIn, "change");
+  const hd2 = $('#distributionBody input[aria-label="Home debt"]');
+  hd2.value = "300,000"; fire(hd2, "change");
   await settle();
-  assert.ok(outboxNow().networth.doc.lines.some((l) => l.name === "My Roth" && l.accounts?.length === 1 && !l.auto));
+  assert.deepEqual([doc().home.at(-1).valueCents, doc().home.at(-1).debtCents], [40000000, 30000000]);
+  settingsOf("Home equity").click();
 
-  // a link to an account's page: 🔗 → type it (no https:// needed) → the name opens it; a bad one isn't saved; empty removes it
-  const rothRow = () => $$("#networthBody tr.nw-acct").find((r) => /ROTH IRA …3333/.test(r.textContent));
+  // filter by login: only funds held there (full values and targets), plus that login's accounts
+  const logins = () => $$("#distributionBody .login-seg button").map((b) => b.textContent);
+  const pick = async (name) => { $$("#distributionBody .login-seg button").find((b) => b.textContent === name).click(); await settle(); };
+  assert.ok(["All", "Fidelity", "Guideline", "Other"].every((x) => logins().includes(x)), logins().join(" | "));
+  await pick("Fidelity");
+  assert.ok(fundRow("FXAIX") && !fundRow("VTSAX") && !fundRow("Cash"), "Fidelity's funds only");
+  assert.ok(fundRow("ZZZZ")?.classList.contains("unlinked"), "its unlinked holding too");
+  assert.equal(fundRow("FXAIX").querySelector("td.num").textContent, "$8,000");
+  const acctRow = () => $('#distributionBody .acct-strip tr[data-account="fidelity-ira-roth-3333"]');
+  assert.match(acctRow().textContent, /Fidelity ROTH IRA …3333.*\$10,000.*fetched/);
+  // its link: 🔗 → type it (no https:// needed) → the name opens it; a bad one isn't saved; Esc cancels; empty removes it
   const setLink = async (text, key = "Enter") => {
-    rothRow().querySelector(".nw-link-btn").click();
-    const inp = rothRow().querySelector("input.nw-link-input");
+    acctRow().querySelector(".acct-link-btn").click();
+    const inp = acctRow().querySelector("input.link-input");
     assert.ok(inp, "the link box opens in place");
     inp.value = text;
     inp.dispatchEvent(new window.KeyboardEvent("keydown", { key, bubbles: true }));
     await settle();
   };
-  assert.equal(rothRow().querySelector("a.nw-acct-link"), null);
+  const URL1 = "https://digital.fidelity.com/ftgw/digital/portfolio/positions";
+  assert.equal(acctRow().querySelector("a.acct-link"), null);
   await setLink("digital.fidelity.com/ftgw/digital/portfolio/positions");
-  const link = rothRow().querySelector("a.nw-acct-link");
-  assert.equal(link.getAttribute("href"), "https://digital.fidelity.com/ftgw/digital/portfolio/positions");
-  assert.equal(link.target, "_blank");
-  assert.equal(outboxNow().networth.doc.links["fidelity-ira-roth-3333"], "https://digital.fidelity.com/ftgw/digital/portfolio/positions");
+  assert.equal(acctRow().querySelector("a.acct-link").getAttribute("href"), URL1);
+  assert.equal(acctRow().querySelector("a.acct-link").target, "_blank");
+  assert.equal(doc().links["fidelity-ira-roth-3333"], URL1);
   await setLink("javascript:alert(1)");
   assert.match($("#status").textContent, /isn't a web address/);
-  assert.equal(outboxNow().networth.doc.links["fidelity-ira-roth-3333"], "https://digital.fidelity.com/ftgw/digital/portfolio/positions", "kept");
+  assert.equal(doc().links["fidelity-ira-roth-3333"], URL1, "kept");
   await setLink("other.example.com", "Escape");
-  assert.equal(rothRow().querySelector("a.nw-acct-link").getAttribute("href"), "https://digital.fidelity.com/ftgw/digital/portfolio/positions", "Esc cancels");
+  assert.equal(acctRow().querySelector("a.acct-link").getAttribute("href"), URL1, "Esc cancels");
   await setLink("");
-  assert.equal(rothRow().querySelector("a.nw-acct-link"), null);
-  assert.deepEqual(outboxNow().networth.doc.links, {});
+  assert.deepEqual(doc().links, {});
+  // not counted: left out (its funds lose that value), and back
+  const counted = () => acctRow().querySelector('input[type="checkbox"]');
+  counted().checked = false; fire(counted(), "change");
+  await settle();
+  assert.ok(doc().excluded.includes("fidelity-ira-roth-3333"));
+  assert.match(acctRow().textContent, /Not counted/);
+  counted().checked = true; fire(counted(), "change");
+  await settle();
+  assert.ok(!doc().excluded.includes("fidelity-ira-roth-3333"));
+  assert.equal(fundRow("FXAIX").querySelector("td.num").textContent, "$8,000");
+
+  // a workplace account's contributions category: its contributions move there
+  await pick("Guideline");
+  assert.ok(fundRow("VTSAX") && !fundRow("FXAIX"));
+  const contrib = $('#distributionBody select[aria-label="Category for Guideline Acme 401(k) contributions"]');
+  assert.ok(contrib, "retirement accounts get a contributions category");
+  const catId = [...contrib.options].map((o) => o.value).find(Boolean);
+  contrib.value = catId; fire(contrib, "change");
+  await settle();
+  assert.equal(doc().contrib["guideline-401k-acme-401-k"], catId);
+  assert.ok(Object.values(outboxNow().tx).some((e) => e.accountId === "guideline-401k-acme-401-k" && e.state.category === catId), "the contribution moved to it");
+
+  // Other: what isn't read from an account
+  await pick("Other");
+  assert.ok(fundRow("Cash") && fundRow("Silver") && !fundRow("VTSAX") && !fundRow("FXAIX"));
+  assert.ok(!$("#distributionBody .acct-strip"));
+  await pick("All");
+  assert.ok(fundRow("Cash") && fundRow("VTSAX") && fundRow("FXAIX"));
+  assert.equal(localStorage.getItem("fd:distLogin"), "all");
 });
 
 test("Distribution: categories → funds, Target % / Target $ edited in place, sums more than 1% off 100 flagged, Sell / buy, fund settings, archive (no Other), custom funds with quantity × a price you enter, gold, fund history", async () => {
@@ -1230,8 +1264,10 @@ test("Distribution: categories → funds, Target % / Target $ edited in place, s
   assert.equal(fundRow("FXAIX").querySelector(".f-sub").textContent, "Fidelity 500 Index Fund", "the extracted name, tidied");
   assert.ok(/left out/.test(fundRow("Home equity").textContent), "home equity: in Real estate, left out");
   assert.ok(!$('#distributionBody tr[data-row="other"]'), "no Other");
-  assert.ok(!fundRow("ZZZZ"), "a fund in no category is archived (hidden)");
-  assert.match($("#distributionBody .stray-note").textContent, /^1 archived fund holds \$2,000 that isn't counted$/);
+  assert.ok(fundRow("ZZZZ").classList.contains("unlinked"), "a holding that's none of your funds: Unlinked, never added by itself");
+  assert.equal(fundRow("ZZZZ").querySelector(".stray-bal").textContent, "$2,000", "held but not counted: red");
+  assert.match($('#distributionBody tr[data-row="unlinked"]').textContent, /Unlinked.*not counted.*\$2,000/);
+  assert.ok(!$("#distributionBody .stray-note"));
   assert.ok(catRow("Commodities") && fundRow("Gold"), "gold was added to Commodities");
   assert.match(fundRow("Gold").querySelector(".f-sub").textContent, /gold price/);
   assert.ok(fundRow("VTSAX").lastElementChild.querySelector("[data-drag]"), "the grip is at the right end");
@@ -1240,7 +1276,7 @@ test("Distribution: categories → funds, Target % / Target $ edited in place, s
   const total = Number($("#distributionBody .nw-total").textContent.replace(/[^0-9]/g, "")) * 100;
 
   // a category's percent is of the total; its dollars follow (lighter)
-  assert.deepEqual($$("#distributionBody tr.dist-class").map((r) => tgt(r, "%").textContent), ["10%", "55%", "25%", "5%", "5%"]);
+  assert.deepEqual($$("#distributionBody tr.dist-class[data-g]").map((r) => tgt(r, "%").textContent), ["10%", "55%", "25%", "5%", "5%"]);
   assert.deepEqual([sumNotes(), catSum()], [[], []], "every list adds up to 100%");
   assert.ok(tgt(catRow("US stocks"), "$").classList.contains("dep") && !tgt(catRow("US stocks"), "%").classList.contains("dep"));
   assert.equal(tgt(catRow("US stocks"), "$").textContent, "$" + Math.round((total * 0.55) / 100).toLocaleString("en-US"));
@@ -1297,23 +1333,37 @@ test("Distribution: categories → funds, Target % / Target $ edited in place, s
   assert.deepEqual(openSettings(), ["f:VTSAX"], "Enter opens it from the keyboard");
   settingsOf("VTSAX").click();
 
-  // a fund in no category is archived; dragged into a category it comes in at 0%, nothing else changes
+  // an unlinked holding: link it to one of your funds (it counts there; unlink puts it back) ...
+  settingsOf("ZZZZ").click();
+  const linkTo = $('#distributionBody select[aria-label="Link ZZZZ to"]');
+  assert.ok([...linkTo.options].some((o) => o.value === "FXAIX"), "your funds to pick from");
+  linkTo.value = "FXAIX"; fire(linkTo, "change");
+  await settle();
+  assert.deepEqual(doc().alloc.links, { ZZZZ: "FXAIX" });
+  assert.ok(!fundRow("ZZZZ") && !$('#distributionBody tr[data-row="unlinked"]'), "no longer unlinked");
+  assert.equal(fundRow("FXAIX").querySelector("td.num").textContent, "$10,000", "counted as FXAIX");
+  settingsOf("FXAIX").click();
+  assert.match($("#distributionBody tr.dist-settings").textContent, /saved as ZZZZ, linked to this fund/);
+  assert.ok(!keysOf("US stocks").includes("ZZZZ"), "linking adds no fund");
+  button("#distributionBody tr.dist-settings", "Unlink").click();
+  await settle();
+  assert.deepEqual(doc().alloc.links, {});
+  assert.ok(fundRow("ZZZZ").classList.contains("unlinked"));
+  // ... or drag it into a category: a new fund there at 0%, nothing else changes
   const drag = (row, onto) => {
     row.querySelector("[data-drag]").dispatchEvent(new window.Event("pointerdown", { bubbles: true }));
     row.dispatchEvent(new window.Event("dragstart", { bubbles: true }));
     onto.dispatchEvent(new window.Event("drop", { bubbles: true, cancelable: true }));
   };
-  button("#distributionBody", "Show archived (1)").click();
-  assert.ok(fundRow("ZZZZ").classList.contains("archived") && /new: in no category/.test(fundRow("ZZZZ").textContent));
-  assert.equal(fundRow("ZZZZ").querySelector(".stray-bal").textContent, "$2,000", "still holds money: red");
   drag(fundRow("ZZZZ"), fundRow("FXAIX"));
   await settle();
   assert.deepEqual(keysOf("US stocks"), ["VTSAX", "FXAIX", "ZZZZ"]);
   assert.equal(group("US stocks").funds[2].pct, 0);
   assert.equal(pctSum(group("US stocks").funds), 100);
-  assert.ok(!$("#distributionBody .stray-note"));
+  assert.ok(!$('#distributionBody tr[data-row="unlinked"]'));
 
   // drag a fund into Archived and back into its category
+  button("#distributionBody", "Show archived (0)").click();
   assert.deepEqual(keysOf("Commodities"), ["LINE:silver", "LINE:gold", "LINE:bitcoin"]);
   drag(fundRow("Bitcoin"), $('#distributionBody tr[data-row="archived"]'));
   await settle();
@@ -1362,7 +1412,7 @@ test("Distribution: categories → funds, Target % / Target $ edited in place, s
   assert.equal(keysOf("US stocks").at(-1), "ZZZZ", "back where it was");
   button("#distributionBody", "Hide archived")?.click();
 
-  // a custom fund, added in a category's settings: a dollar amount you enter (also a Net worth line)
+  // a custom fund, added in a category's settings: a dollar amount you enter
   settingsOf("Commodities").click();
   button("#distributionBody", "+ Custom fund").click();
   await settle();
@@ -1411,6 +1461,18 @@ test("Distribution: categories → funds, Target % / Target $ edited in place, s
   assert.equal(fundRow("Silver").querySelector("td.num").textContent, "$400", "back on the silver spot price, with its own 10 oz");
   settingsOf("Gold").click();
   assert.equal($("#distributionBody tr.dist-settings a").getAttribute("href"), "https://api.gold-api.com/price/XAU");
+
+  // delete a fund (two clicks): a custom one loses its line; a held one shows under Unlinked again
+  settingsOf("Coins").click();
+  button("#distributionBody tr.dist-settings", "Delete fund").click();
+  button("#distributionBody tr.dist-settings", "Click again to delete this fund").click();
+  await settle();
+  assert.ok(!doc().lines.some((l) => l.id === line.id) && !keysOf("Commodities").includes(`LINE:${line.id}`));
+  settingsOf("ZZZZ").click();
+  button("#distributionBody tr.dist-settings", "Delete fund").click();
+  button("#distributionBody tr.dist-settings", "Click again to delete this fund").click();
+  await settle();
+  assert.ok(!keysOf("US stocks").includes("ZZZZ") && fundRow("ZZZZ").classList.contains("unlinked"), "still held, so unlinked");
 
   // every saved value, collapsed until opened; funds shown like the table
   const hist = $("#distributionBody details.funds");

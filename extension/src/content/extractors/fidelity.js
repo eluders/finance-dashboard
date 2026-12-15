@@ -44,7 +44,8 @@
         cur = { account: { name: g && !/retirement|investment/i.test(g) ? `${kind} (${g})` : kind, last4, type: /roth/i.test(kind) ? "ira_roth" : /ira/i.test(kind) ? "ira" : /hsa/i.test(kind) ? "hsa" : "brokerage" }, balanceCents: null, holdings: [] };
         snapshots.push(cur);
       } else if (/posweb-row-position\b/.test(cls) && cur) {
-        const symbol = FD.clean(q(parts, ".posweb-cell-symbol-name_container")) || null;
+        // the ticker only: the cell can also hold a note ("FXAIX Not Priced Today")
+        const symbol = FD.clean(q(parts, ".posweb-cell-symbol-name_container")).split(" ")[0] || null;
         const name = FD.clean(q(parts, ".posweb-cell-symbol-description")) || symbol;
         const v = value();
         if (v != null) cur.holdings.push({ symbol: /^cash$/i.test(symbol || "") ? "CASH" : symbol, name, valueCents: v });
