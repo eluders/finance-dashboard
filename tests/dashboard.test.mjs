@@ -1251,7 +1251,7 @@ test("Distribution: cash / home / quantities in the fund settings; filter by log
   localStorage.setItem("fd:settings", JSON.stringify({ ghOwner: "me", ghRepo: "finance-data", ghBranch: "main", ghToken: "t" })); // an earlier test forgets the token
   await store.saveSnapshots({ institution: "fidelity", snapshots: [{ account: { name: "ROTH IRA", last4: "3333", type: "ira_roth" }, balanceCents: 1000000, holdings: [{ symbol: "FXAIX", name: "FIDELITY 500 INDEX FUND", valueCents: 800000 }, { symbol: "ZZZZ", name: "Mystery fund", valueCents: 200000 }] }] });
   await store.commitImport({ accountId: "guideline-401k-acme-401-k", newAccount: { id: "guideline-401k-acme-401-k", institution: "guideline", type: "401k", name: "Acme 401(k)", last4: null, key: "acme-401-k" }, updates: [], removeIds: [], meta: {},
-    add: [{ date: "2026-11-18", amountCents: -60000, description: "Payroll contribution", status: "posted" }] });
+    add: [{ date: "2026-11-18", amountCents: 60000, description: "Payroll contribution", status: "posted" }] });
   await store.saveSnapshots({ institution: "guideline", snapshots: [{ account: { name: "Acme 401(k)", last4: null, key: "acme-401-k", type: "401k" }, balanceCents: 500000, holdings: [{ symbol: "VTSAX", name: "VTSAX", valueCents: 500000 }] }] });
   $("#reload").click();
   await settle();

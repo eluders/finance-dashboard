@@ -36,7 +36,7 @@ test("Fidelity: one snapshot per account with holdings; the Authorized group is 
   assert.deepEqual(b.holdings.map((h) => h.symbol), ["FTIHX"]);
 });
 
-test("Guideline: portfolio = balance + funds; transactions = only contributions, as money put away", () => {
+test("Guideline: portfolio = balance + funds; transactions = only contributions, as money into the account (income on the Summary)", () => {
   const p = run("guideline-portfolio.html", "https://my.guideline.com/savers/portfolio/abc");
   assert.deepEqual(p.snapshots[0].account, { name: "Acme Widgets 401(k)", last4: null, key: "acme-widgets-401-k", type: "401k" });
   assert.equal(p.snapshots[0].balanceCents, 1234567);
@@ -44,8 +44,8 @@ test("Guideline: portfolio = balance + funds; transactions = only contributions,
   const t = run("guideline-transactions.html", "https://my.guideline.com/savers/transactions");
   assert.deepEqual(t.account, p.snapshots[0].account, "both pages name the same account");
   assert.deepEqual(t.transactions.map(({ date, amountCents, bankRef, description }) => ({ date, amountCents, bankRef, description })), [
-    { date: "2026-11-18", amountCents: -60000, bankRef: "TXN-CCCC3333", description: "Payroll contribution" },
-    { date: "2026-11-04", amountCents: -60000, bankRef: "TXN-EEEE5555", description: "Payroll contribution" },
+    { date: "2026-11-18", amountCents: 60000, bankRef: "TXN-CCCC3333", description: "Payroll contribution" },
+    { date: "2026-11-04", amountCents: 60000, bankRef: "TXN-EEEE5555", description: "Payroll contribution" },
   ]);
 });
 
@@ -54,7 +54,7 @@ test("Ascensus: ending balance with its statement date, funds, contributions sum
   assert.equal(r.snapshots[0].balanceCents, 2100000);
   assert.equal(r.snapshots[0].asOf, "2026-11-29");
   assert.deepEqual(r.snapshots[0].holdings.map((h) => [h.name, h.valueCents]), [["Vanguard Diversified Equity Inv", 1570000], ["Example Bond Fund", 530000]]);
-  assert.deepEqual(r.transactions.map((x) => [x.date, x.amountCents]), [["2026-11-03", -45000], ["2026-11-17", -45000]]);
+  assert.deepEqual(r.transactions.map((x) => [x.date, x.amountCents]), [["2026-11-03", 45000], ["2026-11-17", 45000]]);
 });
 
 test("BofA HSA: cash + investments = balance, each a holding; employer + payroll contributions only", () => {
@@ -63,8 +63,8 @@ test("BofA HSA: cash + investments = balance, each a holding; employer + payroll
   assert.equal(s.balanceCents, 650000);
   assert.deepEqual(s.holdings.map((h) => [h.symbol, h.valueCents]), [["CASH", 150000], ["HSA-INVEST", 500000]]);
   assert.deepEqual(r.transactions.map((x) => [x.date, x.description, x.amountCents]), [
-    ["2026-11-17", "Employer Contribution", -5000],
-    ["2026-11-17", "Payroll Deduction", -15000],
+    ["2026-11-17", "Employer Contribution", 5000],
+    ["2026-11-17", "Payroll Deduction", 15000],
   ]);
 });
 

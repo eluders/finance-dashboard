@@ -15,7 +15,7 @@ ai-notes.md                       categorizer's self-maintained notes
 budget.json                       { version: 1, fyStart: 11, years: { "YYYY": { <categoryId>: { monthly: cents } | { months: [cents|null ×12] } } } }  predicted amounts (positive cents); avg = monthly, or sum(months)/12. Years are financial years named by their END year (fyStart 11: "2027" = Nov 2026–Oct 2027); months[0] = first month of that year
 ```
 
-Retirement contributions (Guideline, Ascensus, HSA) are stored as transactions in that account with a NEGATIVE amount (money put away, like other savings), so they count as positive in their category on the Summary.
+Retirement contributions (Guideline, Ascensus, HSA) are stored as transactions in that account with a POSITIVE amount (money into the account), so they count as money in (income) in their category on the Summary; a formula category can mirror them as invested elsewhere. (Before 2026-12-14 they were stored negative; the saved ones were flipped then.)
 
 ## Account
 ```json

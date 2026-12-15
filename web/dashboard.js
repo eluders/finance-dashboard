@@ -489,8 +489,8 @@ function renderTable(body) {
   /**
    * Delta math for a row, per category, + = better. terms: [{ sign, dir, cs }] (dir: −1 for a money-in group,
    * else 1). In a spending group: predicted − spent. In a money-in group: received − predicted, where what a
-   * category "received" is its money in, or, for a category that's money out overall (e.g. work retirement
-   * contributions filed under Income), its money out: predictions are amounts either way. A formula row: its
+   * category "received" is its money in, or, for a category that's money out overall (e.g. a cost filed
+   * outflows filed under Income), its money out: predictions are amounts either way. A formula row: its
    * value minus its predicted value (above the prediction = better, e.g. Income − Spending), term by term.
    * month(m) → cents or null (nothing happened, nothing predicted); total = the months so far; avg = per month.
    */

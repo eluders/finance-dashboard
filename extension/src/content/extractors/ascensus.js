@@ -40,7 +40,7 @@
         if (date && cents != null) perDate.set(date, (perDate.get(date) || 0) + Math.abs(cents));
       }
     }
-    const transactions = [...perDate].map(([date, cents]) => ({ date, description: "Contribution", amountCents: -cents, status: "posted", signSource: "contribution", rawText: `Contribution ${date}` }));
+    const transactions = [...perDate].map(([date, cents]) => ({ date, description: "Contribution", amountCents: cents, status: "posted", signSource: "contribution", rawText: `Contribution ${date}` }));
     if (balanceCents == null) warnings.push("No ending balance found.");
     const snapshots = balanceCents == null ? [] : [{ account: ACCOUNT, balanceCents, asOf, holdings }];
     return { method: "ascensus-statement", transactions, account: ACCOUNT, snapshots, warnings };

@@ -44,7 +44,7 @@
       const cents = FD.parseAmountCents(FD.clean(tr.cells[cAmt]));
       if (!date || cents == null) { warnings.add("Some contributions have no date or amount yet (still processing?) and were skipped."); continue; }
       const ref = (tr.getAttribute("data-test-id") || "").replace(/^Transaction-/, "") || null;
-      out.push({ date, description: type, amountCents: -Math.abs(cents), status: "posted", bankRef: ref, signSource: "contribution", rawText: FD.clean(tr) });
+      out.push({ date, description: type, amountCents: Math.abs(cents), status: "posted", bankRef: ref, signSource: "contribution", rawText: FD.clean(tr) });
     }
     return { plan, transactions: out };
   }

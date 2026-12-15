@@ -46,7 +46,7 @@
       if (!/contribution|payroll deduction/i.test(desc)) continue;
       const date = FD.parseDate(FD.clean(tr.cells[cDate]));
       const cents = FD.parseAmountCents(FD.clean(tr.cells[cAmt]));
-      if (date && cents) out.push({ date, description: desc.replace(/^\d{1,2}\/\d{1,2}\/\d{4}\s+/, ""), amountCents: -Math.abs(cents), status: "posted", signSource: "contribution", rawText: FD.clean(tr) });
+      if (date && cents) out.push({ date, description: desc.replace(/^\d{1,2}\/\d{1,2}\/\d{4}\s+/, ""), amountCents: Math.abs(cents), status: "posted", signSource: "contribution", rawText: FD.clean(tr) });
     }
     return out;
   }
